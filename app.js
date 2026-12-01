@@ -634,7 +634,9 @@ $('#dlg-confirm').addEventListener('close', () => {
     if (!norm(c.series)) c.series = c.title || `ISBN ${c.isbn}`;
     // 作品名を手で直した場合は覚えておき、次回から自動で合わせる
     if (c.origSeries && nameKey(c.origSeries) !== nameKey(c.series)) state.aliases[nameKey(c.origSeries)] = norm(c.series);
-    state.books.push(makeBook(c));
+    const nb = makeBook(c);
+    joinSeries(nb);
+    state.books.push(nb);
     added++;
   }
   // 追加した本が今の表示（マンガ/ライトノベル）に1冊も無ければ、その種類に切り替える
@@ -644,6 +646,27 @@ $('#dlg-confirm').addEventListener('close', () => {
   render();
   if (added) toast(`${added}冊追加しました`);
 });
+
+// 同じ作品の本はすべて同じタブ・同じ種類に置く（いちばん冊数の多いタブ・種類に合わせる）
+function seriesHome(series, exceptId) {
+  const k = nameKey(series);
+  const others = state.books.filter((b) => b.id !== exceptId && nameKey(b.series) === k);
+  if (!others.length) return null;
+  const top = (arr) => { const c = {}; arr.forEach((x) => { c[x] = (c[x] || 0) + 1; }); return Object.entries(c).sort((a, b) => b[1] - a[1])[0][0]; };
+  return { shelf: top(others.map((b) => b.shelf)), kind: top(others.map(bookKind)) };
+}
+function joinSeries(book) {
+  const home = seriesHome(book.series, book.id);
+  if (home) { book.shelf = home.shelf; book.kind = home.kind; }
+}
+function moveSeries(series, shelf, kind) {
+  const k = nameKey(series);
+  for (const b of state.books) if (nameKey(b.series) === k) { b.shelf = shelf; b.kind = kind; }
+}
+function removeEmptyShelves() {
+  const used = new Set(state.books.map((b) => b.shelf));
+  state.shelves = state.shelves.filter((x) => x.fallback || used.has(x.id));
+}
 
 function makeBook(c) {
   return {
@@ -1016,13 +1039,25 @@ $('#dlg-edit').addEventListener('close', () => {
   };
   if (editingId) {
     const b = state.books.find((x) => x.id === editingId);
+    const before = { series: b.series, shelf: b.shelf, kind: bookKind(b) };
     Object.assign(b, makeBook({ ...b, ...data }), { id: b.id, addedAt: b.addedAt, title: b.title || norm(data.series) });
+    const renamed = nameKey(before.series) !== nameKey(b.series);
+    if (b.shelf !== before.shelf || bookKind(b) !== before.kind) {
+      // タブ・種類を変えたら作品ごと移す
+      moveSeries(b.series, b.shelf, bookKind(b));
+    } else if (renamed) {
+      // 既にある作品名に変えたら、その作品のタブ・種類に合わせる
+      joinSeries(b);
+    }
   } else {
     const same = findSame(data.series, data.volume);
     if (same && !confirm(`「${same.series} ${same.volume}巻」はすでに登録されています。追加しますか？`)) return;
-    state.books.push(makeBook(data));
+    const nb = makeBook(data);
+    joinSeries(nb);
+    state.books.push(nb);
     toast('追加しました');
   }
+  removeEmptyShelves();
   save();
   render();
 });
@@ -1948,6 +1983,20 @@ function runMigrations() {
     }
     const used = new Set(state.books.map((b) => b.shelf));
     state.shelves = state.shelves.filter((x) => x.fallback || used.has(x.id));
+  });
+  // 同じ作品がタブ・種類で分かれていたら、いちばん冊数の多いタブ・種類にまとめる
+  once('unify-series-shelf', () => {
+    const done = new Set();
+    for (const b of state.books) {
+      const k = nameKey(b.series);
+      if (done.has(k)) continue;
+      done.add(k);
+      const all = state.books.filter((x) => nameKey(x.series) === k);
+      if (all.length < 2) continue;
+      const home = seriesHome(b.series, null);
+      moveSeries(b.series, home.shelf, home.kind);
+    }
+    removeEmptyShelves();
   });
   // 「タブなし」を「その他」に戻す
   once('other-tab-back', () => { const fb = fallbackShelf(); if (fb) fb.name = NO_TAB_NAME; });
