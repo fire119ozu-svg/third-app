@@ -542,7 +542,7 @@ const nameKey = (s) => norm(s).toLowerCase().replace(/[\s・･\-‐―ー〜~!?
 const volKey = (v) => (norm(v) === '' ? '' : String(parseFloat(norm(v))));
 
 // 検索で得た作品名を、すでに表にある作品名（または以前に直した名前）に合わせる
-function resolveSeries(fetched) {
+function resolveSeries(fetched, volume = '') {
   const k = nameKey(fetched);
   if (!k) return { series: fetched, shelf: null };
   const alias = state.aliases[k];
@@ -550,12 +550,13 @@ function resolveSeries(fetched) {
   const hit = state.books.find((b) => nameKey(b.series) === target);
   if (hit) return { series: hit.series, shelf: hit.shelf };
   // 「遊・戯・王 王国に嵐吹く!!」のように、既にある作品名の後ろにサブタイトルが付いたもの → その作品（いちばん長く一致する作品名）
+  // ただし同じ巻を既に持っている場合は別作品（「ドラゴンボール超 1」を「ドラゴンボール」の1巻にしない）
   let best = null;
   for (const b of state.books) {
     const bk = nameKey(b.series);
     if (bk.length >= 2 && target.startsWith(bk) && target.length > bk.length && (!best || bk.length > nameKey(best.series).length)) best = b;
   }
-  if (best) return { series: best.series, shelf: best.shelf };
+  if (best && !(volume && findSame(best.series, volume))) return { series: best.series, shelf: best.shelf };
   return { series: alias || fetched, shelf: null };
 }
 function findSame(series, volume) {
@@ -601,7 +602,7 @@ async function openConfirm(items, statusText) {
 // ISBN から追加候補を作る（作品名を既存の作品に合わせ、巻数が無ければタイトル検索で同じ ISBN の巻数を探す）
 async function candidateFromIsbn(isbn) {
   const b = await lookup(isbn);
-  const r = resolveSeries(b.series);
+  const r = resolveSeries(b.series, b.volume);
   const c = { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
   if (b.found && !c.volume) {
     const hits = await searchByTitle(c.series).catch(() => []);
@@ -612,7 +613,7 @@ async function candidateFromIsbn(isbn) {
 }
 async function candidateFromRead(item) {
   const b = await enrichReadBook(item);
-  const r = resolveSeries(b.series);
+  const r = resolveSeries(b.series, b.volume);
   return { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
 }
 
@@ -2095,6 +2096,33 @@ function runMigrations() {
 }
 runMigrations();
 
+// 「遊・戯・王 王国に嵐吹く!!（10巻）」のように、作品名にサブタイトルが付いて別作品になった少数の本を本編にまとめる。
+// 本編の抜けている巻（または次の巻・番外編）を埋める場合だけまとめ、巻が重なる別シリーズ（To LOVEる と To LOVEる ダークネス）はそのまま
+function mergeSubtitleGroups() {
+  const groups = new Map();
+  for (const b of state.books) {
+    const k = nameKey(b.series) + '|' + bookKind(b);
+    if (!groups.has(k)) groups.set(k, { key: nameKey(b.series), kind: bookKind(b), books: [] });
+    groups.get(k).books.push(b);
+  }
+  const list = [...groups.values()];
+  let merged = 0;
+  for (const g of list) {
+    if (g.books.length > 3) continue;
+    const mains = list.filter((m) => m !== g && m.kind === g.kind && m.books.length >= 2 && m.key.length >= 2 && g.key.startsWith(m.key) && g.key.length > m.key.length);
+    const main = mains.sort((a, b) => b.key.length - a.key.length)[0];
+    if (!main) continue;
+    const owned = new Set(main.books.filter(hasVol).map((b) => volKey(b.volume)));
+    const maxV = Math.max(0, ...main.books.filter(hasVol).map((b) => parseFloat(b.volume)));
+    const fits = g.books.every((b) => !hasVol(b) || (!owned.has(volKey(b.volume)) && parseFloat(b.volume) <= maxV + 1));
+    if (!fits) continue;
+    for (const b of g.books) { b.series = main.books[0].series; b.shelf = main.books[0].shelf; }
+    merged += g.books.length;
+  }
+  if (merged) removeEmptyShelves();
+  return merged;
+}
+
 // 書誌情報が見つからなかった本（作品名が「ISBN …」）や、巻数が取れず別作品になった本を、起動時にもう一度調べ直す
 async function repairBooks() {
   const today = new Date().toISOString().slice(0, 10);
@@ -2118,6 +2146,7 @@ async function repairBooks() {
       fixed++;
     } catch (e) { /* 次回また試す */ }
   }
+  fixed += mergeSubtitleGroups();
   save();
   if (fixed) { removeEmptyShelves(); save(); render(); toast(`${fixed}冊の作品名・巻数を調べ直して直しました`); }
 }
