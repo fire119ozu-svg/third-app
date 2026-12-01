@@ -1432,7 +1432,7 @@ async function fetchWikiSynopsis(series, kind) {
 const EDITORIAL = /以下に示す|以下は|別項|ここでは省|簡便な|抜粋|詳細は|を参照|ネタバレ|について(は|も).*(記述|まとめ)|本節|この節/;
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint, .reference').forEach((e) => e.remove());
+  doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint, .reference, #toc, .toc, .mw-toc, .toclimit-2, .toclimit-3, .navbox, .gallery').forEach((e) => e.remove());
   doc.querySelectorAll('br').forEach((e) => e.replaceWith('\n'));
   const textOf = (el) => {
     const c = el.cloneNode(true);
@@ -1440,7 +1440,8 @@ function htmlToParagraphs(html) {
     return c.textContent.replace(/\[\d+\]|\[注\s*\d+\]/g, '');
   };
   for (const el of doc.querySelectorAll('p, dd, li')) {
-    const first = textOf(el).split('\n').map((t) => t.trim()).find((t) => t.length >= 20);
+    // 物語の文章だけ（「。」を含む20文字以上）。目次や見出しのような「1.2 カカシ外伝〜」は飛ばす
+    const first = textOf(el).split('\n').map((t) => t.trim()).find((t) => t.length >= 20 && /。/.test(t) && !/^\d+(\.\d+)*\s/.test(t));
     if (first && !EDITORIAL.test(first)) return first;
   }
   return '';
@@ -2012,6 +2013,7 @@ function runMigrations() {
   once('refetch-meta-2', () => { state.meta = {}; });
   // あらすじの取り出し方を変えたので取り直す（表紙はそのまま）
   once('refetch-synopsis-3', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
+  once('refetch-synopsis-4', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
   // 「= 英語の題名」付きの作品名をまとめ、出版社名で誤って振り分けた本を直す
   once('fix-parallel-and-publisher-shelf', () => {
     for (const b of state.books) {
