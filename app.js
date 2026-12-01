@@ -1409,11 +1409,23 @@ async function fetchWikiSynopsis(series, kind) {
   }
   return text ? { title, text: text.slice(0, 1200), url } : null;
 }
+// あらすじ節の HTML から、最初の「物語の本文」のまとまりを取り出す
+// （「以下に示すあらすじは…」「詳細は別項」のような編集上の注記は飛ばす。段落 p のほか、箇条書きの dd / li も対象）
+const EDITORIAL = /以下に示す|以下は|別項|ここでは省|簡便な|抜粋|詳細は|を参照|ネタバレ|について(は|も).*(記述|まとめ)|本節|この節/;
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint').forEach((e) => e.remove());
-  const ps = [...doc.querySelectorAll('p')].map((p) => p.textContent.replace(/\[\d+\]|\[注\s*\d+\]/g, '').trim()).filter((t) => t.length > 1);
-  return ps[0] || ''; // 最初の段落（作品の概要）だけ
+  doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint, .reference').forEach((e) => e.remove());
+  doc.querySelectorAll('br').forEach((e) => e.replaceWith('\n'));
+  const textOf = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('dl, ul, ol').forEach((x) => x.remove()); // 入れ子の箇条書きは別のまとまりとして扱う
+    return c.textContent.replace(/\[\d+\]|\[注\s*\d+\]/g, '');
+  };
+  for (const el of doc.querySelectorAll('p, dd, li')) {
+    const first = textOf(el).split('\n').map((t) => t.trim()).find((t) => t.length >= 20);
+    if (first && !EDITORIAL.test(first)) return first;
+  }
+  return '';
 }
 
 // 表紙が読めなければ次の候補へ（img の error はバブリングしないので capture で拾う）
@@ -1970,6 +1982,8 @@ function runMigrations() {
   });
   // 表紙の取得元を増やしたので、保存済みの表紙・あらすじを取り直す
   once('refetch-meta-2', () => { state.meta = {}; });
+  // あらすじの取り出し方を変えたので取り直す（表紙はそのまま）
+  once('refetch-synopsis-3', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
   // 「= 英語の題名」付きの作品名をまとめ、出版社名で誤って振り分けた本を直す
   once('fix-parallel-and-publisher-shelf', () => {
     for (const b of state.books) {
