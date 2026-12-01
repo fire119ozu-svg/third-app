@@ -36,9 +36,10 @@ const SHELF_PRESETS = [
   { id: 'ribon', names: ['りぼん'], keywords: ['りぼんマスコットコミックス', 'りぼん'] },
   { id: 'hanayume', names: ['花とゆめ'], keywords: ['花とゆめコミックス', '花とゆめ'] },
 ];
-// タブは本が追加されたときに自動で作られるので、最初は「その他」だけ
+// タブは本が追加されたときに自動で作られる。どのタブにも入らない本は「タブなし」（タブ一覧には出さず「すべて」にだけ表示）
+const NO_TAB_NAME = 'タブなし';
 const DEFAULT_SHELVES = [
-  { id: 'other', name: 'その他', keywords: [], fallback: true },
+  { id: 'other', name: NO_TAB_NAME, keywords: [], fallback: true },
 ];
 
 /* ---------------- 状態 ---------------- */
@@ -113,7 +114,8 @@ function classify(book) {
   for (const sh of state.shelves) consider([...(sh.keywords || []), sh.fallback ? '' : sh.name], sh.id);
   for (const p of SHELF_PRESETS) if (!presetExists(p)) consider(p.keywords, 'preset:' + p.id);
   if (best) return best.id;
-  const label = cleanLabel(book.label);
+  // 合うタブが無い → レーベル名、無ければ出版社名で新しいタブ
+  const label = cleanLabel(book.label) || norm(book.publisher).slice(0, 20);
   return label ? 'label:' + label : fallbackShelf().id;
 }
 function cleanLabel(label) {
@@ -989,12 +991,13 @@ function render() {
   const counts = {};
   for (const b of state.books) counts[b.shelf] = (counts[b.shelf] || 0) + 1;
   // 本が入っているタブだけ表示（空のタブは設定画面にだけ出る）
-  // 並び順は冊数の多い順（同数なら設定画面の順）。「その他」は常に最後
+  // 並び順は冊数の多い順（同数なら設定画面の順）。「タブなし」の本は「すべて」にだけ出す
   const order = new Map(state.shelves.map((s, i) => [s.id, i]));
+  if (state.shelves.find((s) => s.id === currentTab)?.fallback) currentTab = ALL;
   const tabs = [{ id: ALL, name: 'すべて', n: state.books.length },
-    ...state.shelves.filter((s) => counts[s.id] || s.id === currentTab)
-      .map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0, fallback: !!s.fallback }))
-      .sort((a, b) => (a.fallback - b.fallback) || (b.n - a.n) || (order.get(a.id) - order.get(b.id)))];
+    ...state.shelves.filter((s) => !s.fallback && (counts[s.id] || s.id === currentTab))
+      .map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0 }))
+      .sort((a, b) => (b.n - a.n) || (order.get(a.id) - order.get(b.id)))];
   if (currentTab !== ALL && !state.shelves.some((s) => s.id === currentTab)) currentTab = ALL;
   $('#tabs').innerHTML = tabs.map((t) =>
     `<button class="tab${t.id === currentTab ? ' active' : ''}" role="tab" data-tab="${esc(t.id)}">${esc(t.name)}<span class="n">${t.n}</span></button>`).join('');
@@ -1019,7 +1022,7 @@ function render() {
   const newCount = list.filter((g) => g.info.newer.length).length;
   if (!newCount) filterNew = false;
   if (filterNew) list = list.filter((g) => g.info.newer.length);
-  const shelfName = (id) => state.shelves.find((s) => s.id === id)?.name || '';
+  const shelfName = (id) => { const sh = state.shelves.find((s) => s.id === id); return sh && !sh.fallback ? sh.name : ''; };
 
   // 作品名の入力候補
   const names = [...new Set(state.books.map((b) => b.series))].sort((a, b) => a.localeCompare(b, 'ja'));
@@ -1327,13 +1330,13 @@ $('#search').addEventListener('input', (e) => { query = e.target.value; render()
 function renderShelfEditor() {
   $('#shelf-editor').innerHTML = state.shelves.map((s, i) => `
     <div class="shelf-row" data-i="${i}">
-      <input data-f="name" value="${esc(s.name)}" aria-label="タブ名">
+      <input data-f="name" value="${esc(s.name)}" aria-label="タブ名"${s.fallback ? ' readonly' : ''}>
       <div class="ops">
         <button type="button" class="btn" data-op="up" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
         <button type="button" class="btn" data-op="down" ${i === state.shelves.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
         ${s.fallback ? '' : '<button type="button" class="btn danger" data-op="del" aria-label="削除">✕</button>'}
       </div>
-      ${s.fallback ? '<div class="kw muted small">どのキーワードにも当てはまらない本が入ります</div>'
+      ${s.fallback ? '<div class="kw muted small">どのタブにも入らない本（レーベル・出版社が不明）。タブ一覧には出ず「すべて」にだけ表示されます</div>'
         : `<input class="kw" data-f="keywords" value="${esc((s.keywords || []).join(', '))}" placeholder="キーワード（例: ジャンプコミックス, ジャンプ）" aria-label="キーワード">`}
     </div>`).join('');
 }
@@ -1641,8 +1644,18 @@ function runMigrations() {
     const fb = fallbackShelf().id;
     for (const b of state.books) if (b.shelf === fb && b.label && /シリウス/.test(b.label)) b.shelf = 'sirius';
   });
+  // 「その他」をやめて「タブなし」に。入っていた本は、レーベル・出版社が分かればそのタブへ
+  once('no-other-tab', () => {
+    const fb = fallbackShelf();
+    if (fb) fb.name = NO_TAB_NAME;
+    for (const b of state.books) {
+      if (b.shelf !== fb.id) continue;
+      const c = classify(b);
+      if (c !== fb.id) b.shelf = ensureShelf(c);
+    }
+  });
   // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）
-  once('remove-empty-shelves', () => {
+  once('remove-empty-shelves-2', () => {
     const used = new Set(state.books.map((b) => b.shelf));
     state.shelves = state.shelves.filter((sh) => sh.fallback || used.has(sh.id));
   });
