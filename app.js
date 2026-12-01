@@ -1236,11 +1236,11 @@ function render() {
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
     let html = `<tr class="series" data-key="${esc(g.key)}">
       <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}${
-        latest ? `<div class="t-latest-label">${latestLabel(latest)}</div>` : ''}</td>
+        latest ? `<div class="t-latest-label">${latestLabel(latest, done)}</div>` : ''}</td>
       <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}${
         latest ? (g.info.hasNew
           ? `<div class="t-latest new">未所持 ${esc([newer.length ? compressVolumes(newer) + '巻' : '', g.info.extrasMissing ? `番外編${g.info.extrasMissing}冊` : ''].filter(Boolean).join('、'))}</div>`
-          : `<div class="t-latest ok">${latestLabel(latest)}まで所持</div>`) : ''}</td>
+          : `<div class="t-latest ok">${done ? '全巻所持' : `${latestLabel(latest)}まで所持`}</div>`) : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
       html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3">${seriesHeadHtml(g)}<div class="vol-chips">${g.books.map((b) =>
@@ -1253,7 +1253,7 @@ function render() {
           <button class="btn small-btn" data-sop="latest-manual">既刊を入力</button>
           <button class="btn small-btn" data-sop="move">タブを移動</button>
           <button class="btn small-btn" data-sop="rename">作品名を変更</button>
-        </div>${latest ? `<p class="muted small latest-note">既刊情報: ${latestLabel(latest)}（${esc(SOURCE_NAMES[latest.source] || '')}・${esc(String(latest.checkedAt).slice(0, 10))}確認）</p>` : ''}</td></tr>`;
+        </div>${latest ? `<p class="muted small latest-note">既刊情報: ${latestLabel(latest, !!state.complete[nameKey(g.series)])}（${esc(SOURCE_NAMES[latest.source] || '')}・${esc(String(latest.checkedAt).slice(0, 10))}確認）</p>` : ''}</td></tr>`;
     }
     return html;
   }).join('');
@@ -1537,7 +1537,8 @@ const SOURCE_NAMES = { ndl: '国立国会図書館', google: 'Google Books', ai:
 
 // 作品ごとの「既刊」と「まだ持っていない新しい巻」
 // 「既刊23巻＋番外編1冊」
-const latestLabel = (l) => `既刊${l.volume}巻${l.extras ? `＋番外編${l.extras}冊` : ''}`;
+// 完結済みの作品は「全○巻」、連載中は「既刊○巻」
+const latestLabel = (l, done = false) => `${done ? '全' : '既刊'}${l.volume}巻${l.extras ? `＋番外編${l.extras}冊` : ''}`;
 function seriesInfo(g) {
   const nums = g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger);
   const maxOwned = nums.length ? Math.max(...nums) : 0;
