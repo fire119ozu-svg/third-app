@@ -24,6 +24,7 @@
     </div>
   </div>
   <input id="search" type="search" placeholder="タイトル・著者で検索" autocomplete="off">
+  <div id="kinds" class="kinds" role="tablist" aria-label="種類"></div>
   <nav id="tabs" class="tabs" role="tablist"></nav>
 </header>
 
@@ -66,7 +67,8 @@
     <label>出版社<input name="publisher"></label>
     <label>レーベル<input name="label" placeholder="例: ジャンプコミックス"></label>
     <label>ISBN<input name="isbn" inputmode="numeric"></label>
-    <label>分類<select name="shelf"></select></label>
+    <label>分類（タブ）<select name="shelf"></select></label>
+    <label>種類<select name="kind"></select></label>
     <label class="check"><input type="checkbox" name="read"> 読了</label>
     <label>メモ<textarea name="memo" rows="2"></textarea></label>
     <div class="sheet-actions">

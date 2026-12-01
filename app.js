@@ -118,6 +118,24 @@ function classify(book) {
   const label = cleanLabel(book.label) || norm(book.publisher).slice(0, 20);
   return label ? 'label:' + label : fallbackShelf().id;
 }
+// 種類（マンガ / ライトノベル）をレーベル名から判定
+const KINDS = { manga: 'マンガ', novel: 'ライトノベル' };
+function kindOf(book) {
+  const l = norm(book.label);
+  if (/コミック|comic/i.test(l)) return 'manga';
+  if (/文庫|ノベル|novel|ブックス|books|新文芸|ラノベ/i.test(l)) return 'novel';
+  return 'manga';
+}
+const bookKind = (b) => (b.kind === 'novel' ? 'novel' : 'manga');
+let currentKind = (() => { try { return localStorage.getItem('hondana.kind') === 'novel' ? 'novel' : 'manga'; } catch (e) { return 'manga'; } })();
+function setKind(k) {
+  currentKind = k;
+  try { localStorage.setItem('hondana.kind', k); } catch (e) { /* noop */ }
+}
+function kindOptions(selected) {
+  return Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === selected ? ' selected' : ''}>${v}</option>`).join('');
+}
+
 function cleanLabel(label) {
   const l = norm(label).replace(/[\s　]+/g, ' ').replace(/^(講談社|集英社|小学館|KADOKAWA|秋田書店|スクウェア・エニックス)\s*/, '').trim();
   return l.length > 20 ? l.slice(0, 20) : l;
@@ -435,6 +453,7 @@ async function lookup(isbn) {
     });
   }
   book.shelf = classify(book);
+  book.kind = kindOf(book);
   lookupCache.set(isbn, book);
   return book;
 }
@@ -509,6 +528,7 @@ async function enrichReadBook(item) {
     isbn: isbn || '', title: norm(item.series) + (item.volume ? ' ' + item.volume : ''), series: norm(item.series),
     volume: volKey(item.volume) === 'NaN' ? '' : volKey(item.volume), author: cleanAuthor(item.author || ''),
     publisher: norm(item.publisher), label: norm(item.label), cover: '', found: true, confident: item.confident, fromAi: true,
+    kind: item.kind === 'novel' || item.kind === 'manga' ? item.kind : '',
   };
   try {
     const key = nameKey(book.series);
@@ -518,6 +538,7 @@ async function enrichReadBook(item) {
     if (hit) for (const k of ['isbn', 'author', 'publisher', 'label']) if (!book[k] && hit[k]) book[k] = hit[k];
   } catch (e) { /* 検索できなくても続行 */ }
   book.shelf = classify(book);
+  if (!book.kind) book.kind = kindOf(book);
   return book;
 }
 
@@ -530,6 +551,7 @@ function renderCandidate(row, c) {
       <input data-k="volume" value="${esc(c.volume)}" placeholder="巻" inputmode="numeric" aria-label="巻">
       <input data-k="author" class="full" value="${esc(c.author)}" placeholder="著者" aria-label="著者">
       <select data-k="shelf" class="full" aria-label="分類">${shelfOptions(c.shelf)}</select>
+      <select data-k="kind" class="full" aria-label="種類">${kindOptions(c.kind || 'manga')}</select>
       <div class="meta">
         ${c.isbn ? 'ISBN ' + esc(c.isbn) : (c.fromAi ? 'AI読み取り' : '')}${c.label ? ' ・ ' + esc(c.label) : ''}${c.publisher ? ' ・ ' + esc(c.publisher) : ''}
         ${c.found ? '' : '<div class="warn">書誌情報が見つかりませんでした。タイトルを入力してください。</div>'}
@@ -555,6 +577,9 @@ $('#dlg-confirm').addEventListener('close', () => {
     state.books.push(makeBook(c));
     added++;
   }
+  // 追加した本が今の表示（マンガ/ライトノベル）に1冊も無ければ、その種類に切り替える
+  const addedKinds = pendingCandidates.filter((c) => c.include).map((c) => (c.kind === 'novel' ? 'novel' : 'manga'));
+  if (addedKinds.length && !addedKinds.includes(currentKind)) { setKind(addedKinds[0]); currentTab = ALL; }
   save();
   render();
   if (added) toast(`${added}冊追加しました`);
@@ -572,6 +597,7 @@ function makeBook(c) {
     label: norm(c.label),
     cover: c.cover || '',
     shelf: ensureShelf(c.shelf || classify(c)),
+    kind: c.kind === 'novel' || c.kind === 'manga' ? c.kind : kindOf(c),
     read: !!c.read,
     memo: c.memo || '',
     addedAt: new Date().toISOString(),
@@ -752,8 +778,9 @@ const READ_SCHEMA = {
           label: { type: 'string', description: 'レーベル名（例: ジャンプコミックス、シリウスコミックス）' },
           isbn: { type: 'string', description: 'はっきり読める ISBN のみ。無ければ空文字' },
           confident: { type: 'boolean', description: '作品名と巻数を確実に読み取れたか' },
+          kind: { type: 'string', enum: ['manga', 'novel'], description: 'マンガなら manga、ライトノベル・小説なら novel' },
         },
-        required: ['series', 'volume', 'author', 'publisher', 'label', 'isbn', 'confident'],
+        required: ['series', 'volume', 'author', 'publisher', 'label', 'isbn', 'confident', 'kind'],
         additionalProperties: false,
       },
     },
@@ -767,7 +794,8 @@ async function readBooksWithClaude(file) {
   const data = await imageToBase64(file);
   const known = [...new Set(state.books.map((b) => b.series))].slice(0, 800);
   const prompt = [
-    'この写真に写っている本（主にマンガの単行本）を、左から順に1冊ずつすべて挙げてください。',
+    'この写真に写っている本（マンガの単行本やライトノベル）を、左から順に1冊ずつすべて挙げてください。',
+    'マンガかライトノベル（小説）かを kind で区別してください。',
     '背表紙・表紙・裏表紙に印刷された文字（作品名、巻数、作者、出版社、レーベル、ISBN）を読み取ってください。',
     '同じ作品が何冊も並んでいる場合も、1冊ずつ別の項目にしてください。',
     '見えない情報は推測せず空文字にし、作品名か巻数が確実に読めない本は confident を false にしてください。',
@@ -901,7 +929,7 @@ let editingId = null;
 function openEdit(id, preset) {
   editingId = id;
   const f = $('#edit-form');
-  const b = id ? state.books.find((x) => x.id === id) : { shelf: currentTab !== ALL ? currentTab : fallbackShelf().id, ...preset };
+  const b = id ? state.books.find((x) => x.id === id) : { shelf: currentTab !== ALL ? currentTab : fallbackShelf().id, kind: currentKind, ...preset };
   $('#edit-title').textContent = id ? '本を編集' : '本を手入力で追加';
   f.series.value = b.series || '';
   f.volume.value = b.volume ?? '';
@@ -910,6 +938,7 @@ function openEdit(id, preset) {
   f.label.value = b.label || '';
   f.isbn.value = b.isbn || '';
   f.shelf.innerHTML = shelfOptions(b.shelf);
+  f.kind.innerHTML = kindOptions(bookKind(b));
   f.read.checked = !!b.read;
   f.memo.value = b.memo || '';
   $('#edit-delete').hidden = !id;
@@ -922,7 +951,7 @@ $('#dlg-edit').addEventListener('close', () => {
   const f = $('#edit-form');
   const data = {
     series: f.series.value, volume: f.volume.value, author: f.author.value, publisher: f.publisher.value,
-    label: f.label.value, isbn: normalizeIsbn(f.isbn.value) || norm(f.isbn.value), shelf: f.shelf.value,
+    label: f.label.value, isbn: normalizeIsbn(f.isbn.value) || norm(f.isbn.value), shelf: f.shelf.value, kind: f.kind.value,
     read: f.read.checked, memo: f.memo.value,
   };
   if (editingId) {
@@ -987,13 +1016,20 @@ const seriesKey = (b) => nameKey(b.series) + '|' + b.shelf;
 const hasVol = (b) => volKey(b.volume) !== '' && volKey(b.volume) !== 'NaN';
 
 function render() {
-  // タブ
+  // マンガ / ライトノベルの切り替え
+  const kindCounts = { manga: 0, novel: 0 };
+  for (const b of state.books) kindCounts[bookKind(b)]++;
+  $('#kinds').innerHTML = Object.entries(KINDS).map(([k, v]) =>
+    `<button class="kind${k === currentKind ? ' active' : ''}" data-kind="${k}">${v}<span class="n">${kindCounts[k]}</span></button>`).join('');
+  const kindBooks = state.books.filter((b) => bookKind(b) === currentKind);
+
+  // タブ（今の種類の本だけで数える）
   const counts = {};
-  for (const b of state.books) counts[b.shelf] = (counts[b.shelf] || 0) + 1;
+  for (const b of kindBooks) counts[b.shelf] = (counts[b.shelf] || 0) + 1;
   // 本が入っているタブだけ表示（空のタブは設定画面にだけ出る）
   // 並び順は冊数の多い順（同数なら設定画面の順）。「その他」は常に最後
   const order = new Map(state.shelves.map((s, i) => [s.id, i]));
-  const tabs = [{ id: ALL, name: 'すべて', n: state.books.length },
+  const tabs = [{ id: ALL, name: 'すべて', n: kindBooks.length },
     ...state.shelves.filter((s) => counts[s.id] || s.id === currentTab)
       .map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0, fallback: !!s.fallback }))
       .sort((a, b) => (a.fallback - b.fallback) || (b.n - a.n) || (order.get(a.id) - order.get(b.id)))];
@@ -1003,7 +1039,7 @@ function render() {
 
   // 絞り込み
   const q = norm(query).toLowerCase();
-  const books = state.books.filter((b) =>
+  const books = kindBooks.filter((b) =>
     (currentTab === ALL || b.shelf === currentTab) &&
     (!q || norm([b.series, b.author, b.label, b.isbn].join(' ')).toLowerCase().includes(q)));
 
@@ -1033,7 +1069,7 @@ function render() {
 
   if (!books.length) {
     $('#list').innerHTML = state.books.length
-      ? '<div class="empty">該当する本がありません</div>'
+      ? `<div class="empty">${kindBooks.length ? '該当する本がありません' : `${KINDS[currentKind]}はまだ登録されていません`}</div>`
       : '<div class="empty">まだ本が登録されていません。<br>下の「📷 写真で追加」から、<br>裏表紙のバーコードを撮影してください。</div>';
     return;
   }
@@ -1061,6 +1097,7 @@ function render() {
         <div class="series-ops">
           <button class="btn small-btn" data-sop="add">＋巻を追加</button>
           <button class="btn small-btn" data-sop="complete">${done ? '完結を解除' : '完結にする'}</button>
+          <button class="btn small-btn" data-sop="kind">${currentKind === 'novel' ? 'マンガに変更' : 'ライトノベルに変更'}</button>
           <button class="btn small-btn" data-sop="latest">既刊を調べる</button>
           <button class="btn small-btn" data-sop="latest-manual">既刊を入力</button>
           <button class="btn small-btn" data-sop="move">タブを移動</button>
@@ -1073,6 +1110,15 @@ function render() {
   $('#list').innerHTML = `<table class="books"><thead><tr><th>タイトル</th><th>所持巻</th><th class="t-count">冊数</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+$('#kinds').addEventListener('click', (e) => {
+  const k = e.target.closest('[data-kind]');
+  if (!k || k.dataset.kind === currentKind) return;
+  setKind(k.dataset.kind);
+  currentTab = ALL;
+  filterNew = false;
+  render();
+  window.scrollTo({ top: 0 });
+});
 $('#tabs').addEventListener('click', (e) => {
   const t = e.target.closest('[data-tab]');
   if (!t) return;
@@ -1099,6 +1145,12 @@ function seriesOp(op, key) {
     const vols = books.filter(hasVol).map((b) => parseFloat(b.volume));
     openEdit(null, { series: name, author: books[0].author, shelf: books[0].shelf, volume: vols.length ? String(Math.max(...vols) + 1) : '' });
     return;
+  }
+  if (op === 'kind') {
+    const to = currentKind === 'novel' ? 'manga' : 'novel';
+    books.forEach((b) => { b.kind = to; });
+    openSeries.delete(key);
+    toast(`「${name}」を${KINDS[to]}に移しました`);
   }
   if (op === 'complete') {
     if (state.complete[k]) delete state.complete[k]; else state.complete[k] = true;
@@ -1177,7 +1229,7 @@ async function fetchLatestVolume(series) {
 }
 
 // AI（Claude）に Web 検索で最新巻を調べてもらう（APIキーがある場合のみ・有料）
-async function aiLatestVolume(series, hint) {
+async function aiLatestVolume(series, hint, kind = 'manga') {
   const client = await getClaude();
   const schema = {
     type: 'object',
@@ -1190,7 +1242,7 @@ async function aiLatestVolume(series, hint) {
   };
   const messages = [{
     role: 'user',
-    content: `日本のマンガ単行本「${series}」${hint ? `（${hint}）` : ''}について、今日（${new Date().toISOString().slice(0, 10)}）時点で発売済みの最新巻の番号を Web で調べてください。`
+    content: `日本の${kind === 'novel' ? 'ライトノベル' : 'マンガ単行本'}「${series}」${hint ? `（${hint}）` : ''}について、今日（${new Date().toISOString().slice(0, 10)}）時点で発売済みの最新巻の番号を Web で調べてください。`
       + '発売予定の巻は含めず、外伝・スピンオフ・小説版は別作品として数えないでください。確信が持てなければ found を false にしてください。',
   }];
   for (let turn = 0; turn < 4; turn++) {
@@ -1245,7 +1297,7 @@ async function checkLatest(targets, { interactive = false } = {}) {
           toast(`AIで既刊を調べています… ${++n}/${failed.length}`, 0);
           try {
             const b = t.books[0] || {};
-            const r = await aiLatestVolume(t.series, [b.author, b.label || b.publisher].filter(Boolean).join('、'));
+            const r = await aiLatestVolume(t.series, [b.author, b.label || b.publisher].filter(Boolean).join('、'), bookKind(b));
             if (r) { state.latest[nameKey(t.series)] = { ...r, checkedAt: new Date().toISOString() }; updated++; failed.splice(failed.indexOf(t), 1); }
           } catch (e) {
             toast(describeApiError(e));
@@ -1280,6 +1332,7 @@ $('#summary').addEventListener('click', (e) => {
     const recent = Date.now() - 7 * 864e5;
     const groups = new Map();
     for (const b of state.books) {
+      if (bookKind(b) !== currentKind) continue;
       if (currentTab !== ALL && b.shelf !== currentTab) continue;
       const k = nameKey(b.series);
       if (state.complete[k]) continue;
@@ -1653,6 +1706,8 @@ function runMigrations() {
       if (c !== fb.id) b.shelf = ensureShelf(c);
     }
   });
+  // 種類（マンガ / ライトノベル）をレーベルから判定して付ける
+  once('add-kind', () => { for (const b of state.books) if (!b.kind) b.kind = kindOf(b); });
   // 「タブなし」を「その他」に戻す
   once('other-tab-back', () => { const fb = fallbackShelf(); if (fb) fb.name = NO_TAB_NAME; });
   // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）
