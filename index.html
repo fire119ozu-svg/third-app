@@ -100,6 +100,14 @@
     <p class="muted small">レーベル名・出版社・タイトルにキーワードが含まれると自動でそのタブに振り分けます（上から順に判定）。キーワードは「,」区切り。</p>
     <div id="shelf-editor"></div>
     <button id="shelf-add" type="button" class="btn">＋ タブを追加</button>
+    <h3>AI読み取り（背表紙・表紙）</h3>
+    <p class="muted small">Anthropic の APIキーを入れると、バーコードの無い写真（本棚の背表紙など）から AI（Claude）がまとめて本を読み取ります。写真1枚ごとに数円ほどの API 利用料がかかります。キーはこの端末の中だけに保存され、バックアップには含まれません。</p>
+    <label>APIキー<input id="api-key" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
+    <div class="row-btns">
+      <button id="api-key-save" type="button" class="btn">保存</button>
+      <button id="api-key-test" type="button" class="btn">接続テスト</button>
+    </div>
+    <p id="ai-status" class="muted small"></p>
     <h3>データ</h3>
     <p class="muted small">Excel はシート名がタブ、B列がタイトル、C列が所持巻（例: 1～19 / 1～26 50~56）、A列のチェックが「完結」として読み込まれます。登録済みの巻は追加されません。</p>
     <div class="row-btns">

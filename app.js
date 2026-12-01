@@ -403,7 +403,8 @@ function shelfOptions(selected) {
 
 let pendingCandidates = [];
 
-async function openConfirm(isbns, statusText) {
+// items: ISBN の文字列、または AI が読み取った本 { series, volume, author, publisher, label, isbn, confident }
+async function openConfirm(items, statusText) {
   const dlg = $('#dlg-confirm');
   pendingCandidates = [];
   $('#confirm-list').innerHTML = '';
@@ -411,20 +412,45 @@ async function openConfirm(isbns, statusText) {
   $('#confirm-ok').disabled = true;
   if (!dlg.open) dlg.showModal();
 
-  for (const isbn of isbns) {
+  for (const item of items) {
     const row = document.createElement('div');
     row.className = 'cand';
-    row.innerHTML = `<div class="noimg"></div><div class="muted small">${esc(isbn)} を検索中…</div>`;
+    const label = typeof item === 'string' ? item : `${item.series} ${item.volume || ''}`;
+    row.innerHTML = `<div class="noimg"></div><div class="muted small">${esc(label)} を検索中…</div>`;
     $('#confirm-list').appendChild(row);
-    const b = await lookup(isbn);
+    const b = typeof item === 'string' ? await lookup(item) : await enrichReadBook(item);
     const r = resolveSeries(b.series);
     const c = { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
-    c.dup = state.books.some((x) => x.isbn === isbn) || !!findSame(c.series, c.volume);
-    c.include = !c.dup;
+    c.dup = (!!c.isbn && state.books.some((x) => x.isbn === c.isbn)) || !!findSame(c.series, c.volume);
+    c.include = !c.dup && c.confident !== false;
     pendingCandidates.push(c);
     renderCandidate(row, c);
   }
   $('#confirm-ok').disabled = false;
+}
+
+// AI が読み取った本に、ISBN・著者などを書誌検索で補う（見つからなくても読み取り結果のまま使う）
+const titleSearchCache = new Map();
+async function enrichReadBook(item) {
+  const isbn = normalizeIsbn(item.isbn || '');
+  if (isbn) {
+    const b = await lookup(isbn);
+    if (b.found) return { ...b, confident: item.confident };
+  }
+  const book = {
+    isbn: isbn || '', title: norm(item.series) + (item.volume ? ' ' + item.volume : ''), series: norm(item.series),
+    volume: volKey(item.volume) === 'NaN' ? '' : volKey(item.volume), author: cleanAuthor(item.author || ''),
+    publisher: norm(item.publisher), label: norm(item.label), cover: '', found: true, confident: item.confident, fromAi: true,
+  };
+  try {
+    const key = nameKey(book.series);
+    if (!titleSearchCache.has(key)) titleSearchCache.set(key, searchByTitle(book.series).catch(() => []));
+    const hits = await titleSearchCache.get(key);
+    const hit = hits.find((h) => nameKey(h.series) === key && volKey(h.volume) === book.volume && book.volume !== '');
+    if (hit) for (const k of ['isbn', 'author', 'publisher', 'label']) if (!book[k] && hit[k]) book[k] = hit[k];
+  } catch (e) { /* 検索できなくても続行 */ }
+  book.shelf = classify(book);
+  return book;
 }
 
 function renderCandidate(row, c) {
@@ -437,8 +463,9 @@ function renderCandidate(row, c) {
       <input data-k="author" class="full" value="${esc(c.author)}" placeholder="著者" aria-label="著者">
       <select data-k="shelf" class="full" aria-label="分類">${shelfOptions(c.shelf)}</select>
       <div class="meta">
-        ISBN ${esc(c.isbn)}${c.label ? ' ・ ' + esc(c.label) : ''}${c.publisher ? ' ・ ' + esc(c.publisher) : ''}
+        ${c.isbn ? 'ISBN ' + esc(c.isbn) : (c.fromAi ? 'AI読み取り' : '')}${c.label ? ' ・ ' + esc(c.label) : ''}${c.publisher ? ' ・ ' + esc(c.publisher) : ''}
         ${c.found ? '' : '<div class="warn">書誌情報が見つかりませんでした。タイトルを入力してください。</div>'}
+        ${c.confident === false ? '<div class="warn">写真からはっきり読み取れませんでした。内容を確認してください。</div>' : ''}
         ${c.dup ? '<div class="warn">すでに登録済みです。</div>' : ''}
       </div>
     </div>`;
@@ -565,33 +592,173 @@ $('#photo-input').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
-  toast('バーコードを読み取り中…', 0);
-  const all = new Set();
-  let failed = 0;
+  const useAi = !!getApiKey();
+  const isbns = new Set();
+  const read = [];
+  let failed = 0, aiError = null;
   for (const [n, f] of files.entries()) {
+    const head = files.length > 1 ? `(${n + 1}/${files.length}) ` : '';
     try {
+      toast(`${head}バーコードを読み取り中…`, 0);
       let r = await scanImageFile(f);
-      if (!r.length) {
-        // バーコードが無い → 印刷された ISBN の文字を読む
-        const head = files.length > 1 ? `(${n + 1}/${files.length}) ` : '';
-        toast(`${head}バーコードが無いので、ISBNの文字を読み取り中…${ocrWorkerPromise ? '' : '（初回は準備に少し時間がかかります）'}`, 0);
-        r = await ocrImageFile(f);
+      if (r.length) { r.forEach((x) => isbns.add(x)); continue; }
+      if (useAi) {
+        // バーコードが無い → AI で背表紙・表紙・ISBN の文字を読む
+        toast(`${head}AIが写真の本を読み取り中…`, 0);
+        const books = await readBooksWithClaude(f);
+        if (!books.length) failed++;
+        for (const b of books) {
+          const i = normalizeIsbn(b.isbn || '');
+          if (i && !b.series) isbns.add(i); else read.push(b);
+        }
+        continue;
       }
+      // AI 未設定 → 印刷された ISBN の文字を OCR で読む
+      toast(`${head}バーコードが無いので、ISBNの文字を読み取り中…${ocrWorkerPromise ? '' : '（初回は準備に少し時間がかかります）'}`, 0);
+      r = await ocrImageFile(f);
       if (!r.length) failed++;
-      r.forEach((x) => all.add(x));
+      r.forEach((x) => isbns.add(x));
     } catch (err) {
       failed++;
+      if (useAi) aiError = new Error(describeApiError(err));
       console.warn(err);
     }
   }
   $('#toast').hidden = true;
-  if (!all.size) {
-    if (confirm('ISBN を読み取れませんでした。\n\n・バーコードか「ISBN978-…」の文字が大きく・はっきり写るように撮り直す\n・ISBN の無い本は、手入力画面の「タイトルで検索」を使う\n\n手入力画面を開きますか？')) openEdit(null);
+  // 同じ本の重複（AIで読んだ本と ISBN で読んだ本）を除く
+  const items = [...isbns, ...read.filter((b, i, arr) => arr.findIndex((x) => nameKey(x.series) === nameKey(b.series) && volKey(x.volume) === volKey(b.volume)) === i)];
+  if (!items.length) {
+    const why = aiError ? `\n\nAI読み取りのエラー: ${aiError.message}` : '';
+    const tips = useAi
+      ? '・本の背表紙や表紙の文字が、はっきり写るように撮り直す'
+      : '・バーコードか「ISBN978-…」の文字が大きく・はっきり写るように撮り直す\n・⚙︎設定で「AI読み取り」を有効にすると、背表紙の写真からも登録できます';
+    if (confirm(`本を読み取れませんでした。${why}\n\n${tips}\n・手入力画面の「タイトルで検索」を使う\n\n手入力画面を開きますか？`)) openEdit(null);
     return;
   }
-  const msg = `${all.size}冊のISBNを読み取りました` + (failed ? `（${failed}枚は読み取れず）` : '');
-  openConfirm([...all], msg);
+  const msg = `${items.length}冊を読み取りました` + (failed ? `（${failed}枚は読み取れず）` : '');
+  openConfirm(items, msg);
 });
+
+/* ---------------- AI（Claude）で背表紙・表紙を読む ---------------- */
+// 利用者自身の Anthropic API キーで、ブラウザから直接 Claude API を呼ぶ（キーはこの端末にだけ保存）
+
+const API_KEY_STORE = 'hondana.anthropicKey';
+function getApiKey() {
+  try { return localStorage.getItem(API_KEY_STORE) || ''; } catch (e) { return ''; }
+}
+function setApiKey(v) {
+  try { v ? localStorage.setItem(API_KEY_STORE, v) : localStorage.removeItem(API_KEY_STORE); } catch (e) { /* noop */ }
+}
+
+let anthropicModule = null;
+async function getClaude() {
+  const key = getApiKey();
+  if (!key) throw new Error('APIキーが設定されていません');
+  if (!anthropicModule) anthropicModule = await import('./vendor/anthropic-sdk.min.js');
+  const Anthropic = anthropicModule.default;
+  return new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 2 });
+}
+
+// 写真を長辺 1568px の JPEG にして送る（通信量と料金を抑える）
+async function imageToBase64(file) {
+  const { img, url } = await loadImage(file);
+  try {
+    const c = cropTo(img, 0, 0, img.naturalWidth, img.naturalHeight, 1568);
+    return c.toDataURL('image/jpeg', 0.88).split(',')[1];
+  } finally { URL.revokeObjectURL(url); }
+}
+
+const READ_SCHEMA = {
+  type: 'object',
+  properties: {
+    books: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          series: { type: 'string', description: '作品名（巻数は含めない）' },
+          volume: { type: 'string', description: '巻数の数字のみ。不明なら空文字' },
+          author: { type: 'string' },
+          publisher: { type: 'string' },
+          label: { type: 'string', description: 'レーベル名（例: ジャンプコミックス、シリウスコミックス）' },
+          isbn: { type: 'string', description: 'はっきり読める ISBN のみ。無ければ空文字' },
+          confident: { type: 'boolean', description: '作品名と巻数を確実に読み取れたか' },
+        },
+        required: ['series', 'volume', 'author', 'publisher', 'label', 'isbn', 'confident'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['books'],
+  additionalProperties: false,
+};
+
+async function readBooksWithClaude(file) {
+  const client = await getClaude();
+  const data = await imageToBase64(file);
+  const known = [...new Set(state.books.map((b) => b.series))].slice(0, 800);
+  const prompt = [
+    'この写真に写っている本（主にマンガの単行本）を、左から順に1冊ずつすべて挙げてください。',
+    '背表紙・表紙・裏表紙に印刷された文字（作品名、巻数、作者、出版社、レーベル、ISBN）を読み取ってください。',
+    '同じ作品が何冊も並んでいる場合も、1冊ずつ別の項目にしてください。',
+    '見えない情報は推測せず空文字にし、作品名か巻数が確実に読めない本は confident を false にしてください。',
+    '写真の端で切れていて作品名が読めない本は含めないでください。',
+    known.length ? `\n利用者がすでに登録している作品名の一覧です。同じ作品なら、この一覧の表記に合わせてください:\n${known.join(' / ')}` : '',
+  ].join('\n');
+
+  const res = await client.beta.messages.create({
+    model: 'claude-opus-5-5',
+    max_tokens: 16000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: READ_SCHEMA } },
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+        { type: 'text', text: prompt },
+      ],
+    }],
+  });
+  if (res.stop_reason === 'refusal') throw new Error('AIがこの写真の読み取りを断りました');
+  if (res.stop_reason === 'max_tokens') throw new Error('読み取り結果が長すぎました。写す冊数を減らしてください');
+  const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (e) { throw new Error('AIの応答を読み取れませんでした'); }
+  return (parsed.books || []).filter((b) => norm(b.series) || normalizeIsbn(b.isbn || ''));
+}
+
+function describeApiError(err) {
+  const st = err?.status;
+  if (st === 401) return 'APIキーが正しくありません';
+  if (st === 403) return 'このAPIキーでは利用できません（権限を確認してください）';
+  if (st === 429) return '利用上限に達しました。しばらく待つか、残高を確認してください';
+  if (st === 400 && /credit|balance/i.test(err.message || '')) return 'APIの残高が不足しています';
+  if (st >= 500) return 'AIのサーバーが混み合っています。少し待って再度お試しください';
+  return err?.message || String(err);
+}
+
+$('#api-key-save').addEventListener('click', () => {
+  setApiKey(norm($('#api-key').value));
+  renderAiStatus();
+  toast(getApiKey() ? 'APIキーを保存しました' : 'APIキーを削除しました');
+});
+$('#api-key-test').addEventListener('click', async () => {
+  const v = norm($('#api-key').value);
+  if (v) setApiKey(v);
+  $('#ai-status').textContent = '接続を確認中…';
+  try {
+    const client = await getClaude();
+    await client.models.retrieve('claude-opus-5-5');
+    $('#ai-status').textContent = '✓ 使えます。バーコードの無い写真はAIで読み取ります。';
+  } catch (err) {
+    $('#ai-status').textContent = '× ' + describeApiError(err);
+  }
+});
+function renderAiStatus() {
+  $('#api-key').value = getApiKey();
+  $('#ai-status').textContent = getApiKey() ? 'AI読み取り: 有効' : 'AI読み取り: 未設定（APIキーを入れると有効になります）';
+}
 
 /* ---------------- 連続スキャン（カメラ映像） ---------------- */
 
@@ -915,7 +1082,7 @@ $('#shelf-add').addEventListener('click', () => {
   renderShelfEditor();
   render();
 });
-$('#btn-settings').addEventListener('click', () => { renderShelfEditor(); $('#dlg-settings').showModal(); });
+$('#btn-settings').addEventListener('click', () => { renderShelfEditor(); renderAiStatus(); $('#dlg-settings').showModal(); });
 
 async function shareOrDownload(blob, filename) {
   const file = new File([blob], filename, { type: blob.type });
@@ -1147,4 +1314,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 navigator.storage?.persist?.().catch(() => {});
 
 // テスト用に一部の関数を公開
-window.__hondana = { findIsbnsInText, ocrImageFile, searchByTitle, readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
+window.__hondana = { readBooksWithClaude, enrichReadBook, findIsbnsInText, ocrImageFile, searchByTitle, readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };

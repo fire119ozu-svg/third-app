@@ -9,6 +9,7 @@
   - 1枚の写真に複数冊写っていてもまとめて読み取れます
   - 日本の本の2段バーコードのうち、上段（978…）を自動で選びます
   - **バーコードが無い本**は、印刷された「ISBN978-…」「ISBN4-…」の文字を文字認識（OCR）で読み取ります
+- **背表紙でまとめて登録（AI読み取り）**：⚙︎設定で Anthropic の APIキーを入れると、バーコードの無い写真（本棚の背表紙・表紙など）から Claude が作品名・巻数を読み取り、まとめて登録できます（写真1枚ごとに API 利用料がかかります）
 - **タイトルで検索**：ISBN自体が無い本は、手入力画面でタイトルから検索して選べます
 - **連続読取**：カメラを向けたまま次々にバーコードを読ませて一括登録
 - **掲載誌ごとのタブ**：ジャンプ / サンデー / マガジン / ガンガン / チャンピオン / ブレイド / Gファンタジー / ドラゴンエイジ / その他
@@ -45,4 +46,5 @@ openBD → 国立国会図書館サーチ → Google Books の順に検索しま
 | `index.html` / `style.css` / `app.js` | アプリ本体 |
 | `sw.js` / `manifest.webmanifest` / `icons/` | オフライン対応・ホーム画面追加用 |
 | `vendor/zxing.min.js` | バーコード読み取り（[ZXing](https://github.com/zxing-js/library), Apache-2.0） |
+| `vendor/anthropic-sdk.min.js` | Claude API（[Anthropic TypeScript SDK](https://github.com/anthropics/anthropic-sdk-typescript), MIT）。AI読み取りのときだけ読み込み |
 | `vendor/tesseract/` | ISBN文字の読み取り（[Tesseract.js](https://github.com/naptha/tesseract.js), Apache-2.0）。必要なときだけ読み込み |
