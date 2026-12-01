@@ -1149,9 +1149,9 @@ function render() {
   }
   let list = [...groups.values()].sort((a, b) => a.series.localeCompare(b.series, 'ja'));
   for (const g of list) g.info = seriesInfo(g);
-  const newCount = list.filter((g) => g.info.newer.length).length;
+  const newCount = list.filter((g) => g.info.hasNew).length;
   if (!newCount) filterNew = false;
-  if (filterNew) list = list.filter((g) => g.info.newer.length);
+  if (filterNew) list = list.filter((g) => g.info.hasNew);
   const shelfName = (id) => state.shelves.find((s) => s.id === id)?.name || '';
 
   // 作品名の入力候補
@@ -1183,9 +1183,9 @@ function render() {
     let html = `<tr class="series" data-key="${esc(g.key)}">
       <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}</td>
       <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}${
-        latest ? (newer.length
-          ? `<div class="t-latest new">既刊${latest.volume}巻 ・ 未所持 ${esc(compressVolumes(newer))}</div>`
-          : `<div class="t-latest ok">既刊${latest.volume}巻まで所持</div>`) : ''}</td>
+        latest ? (g.info.hasNew
+          ? `<div class="t-latest new">${latestLabel(latest)} ・ 未所持 ${esc([newer.length ? compressVolumes(newer) + '巻' : '', g.info.extrasMissing ? `番外編${g.info.extrasMissing}冊` : ''].filter(Boolean).join('、'))}</div>`
+          : `<div class="t-latest ok">${latestLabel(latest)}まで所持</div>`) : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
       html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3">${seriesHeadHtml(g)}<div class="vol-chips">${g.books.map((b) =>
@@ -1198,7 +1198,7 @@ function render() {
           <button class="btn small-btn" data-sop="latest-manual">既刊を入力</button>
           <button class="btn small-btn" data-sop="move">タブを移動</button>
           <button class="btn small-btn" data-sop="rename">作品名を変更</button>
-        </div>${latest ? `<p class="muted small latest-note">既刊情報: ${latest.volume}巻（${esc(SOURCE_NAMES[latest.source] || '')}・${esc(String(latest.checkedAt).slice(0, 10))}確認）</p>` : ''}</td></tr>`;
+        </div>${latest ? `<p class="muted small latest-note">既刊情報: ${latestLabel(latest)}（${esc(SOURCE_NAMES[latest.source] || '')}・${esc(String(latest.checkedAt).slice(0, 10))}確認）</p>` : ''}</td></tr>`;
     }
     return html;
   }).join('');
@@ -1269,11 +1269,13 @@ function seriesOp(op, key) {
     return;
   }
   if (op === 'latest-manual') {
-    const cur = state.latest[k]?.volume || '';
-    const v = prompt(`「${name}」の既刊（最新巻の番号）を入力してください。空にすると消去します。`, cur);
+    const l = state.latest[k];
+    const cur = l ? `${l.volume}${l.extras ? '+' + l.extras : ''}` : '';
+    const v = prompt(`「${name}」の既刊（最新巻の番号）を入力してください。\n番外編がある場合は「23+1」のように、番外編の冊数を + の後ろに入れます。\n空にすると消去します。`, cur);
     if (v === null) return;
-    const n = parseInt(norm(v), 10);
-    if (n > 0) state.latest[k] = { volume: n, checkedAt: new Date().toISOString(), source: 'manual' };
+    const m = norm(v).match(/^(\d+)\s*(?:[+＋]\s*(\d+))?/);
+    const n = m ? parseInt(m[1], 10) : 0;
+    if (n > 0) state.latest[k] = { volume: n, ...(m[2] && +m[2] > 0 ? { extras: +m[2] } : {}), checkedAt: new Date().toISOString(), source: 'manual' };
     else delete state.latest[k];
   }
   if (op === 'rename') {
@@ -1446,23 +1448,31 @@ $('#list').addEventListener('load', (e) => {
 const SOURCE_NAMES = { ndl: '国立国会図書館', google: 'Google Books', ai: 'AI調べ', manual: '手入力' };
 
 // 作品ごとの「既刊」と「まだ持っていない新しい巻」
+// 「既刊23巻＋番外編1冊」
+const latestLabel = (l) => `既刊${l.volume}巻${l.extras ? `＋番外編${l.extras}冊` : ''}`;
 function seriesInfo(g) {
   const nums = g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger);
   const maxOwned = nums.length ? Math.max(...nums) : 0;
   const latest = state.latest[nameKey(g.series)] || null;
   const newer = [];
   if (latest && latest.volume > maxOwned) for (let v = maxOwned + 1; v <= latest.volume; v++) newer.push(v);
-  return { latest, newer, maxOwned };
+  // 番外編（13.5巻のような小数の巻）: 発売数と所持数
+  const extrasOwned = g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter((v) => !Number.isInteger(v)).length;
+  const extrasMissing = latest?.extras ? Math.max(0, latest.extras - extrasOwned) : 0;
+  return { latest, newer, maxOwned, extrasMissing, hasNew: newer.length > 0 || extrasMissing > 0 };
 }
 
 // 書誌データベースで、同じ作品名の本の最大巻数を調べる（無料）
 async function fetchLatestVolume(series) {
   const key = nameKey(series);
   let best = 0, source = '';
+  const extras = new Set();
   const take = (title, volumeHint, src) => {
     const { series: sr, volume } = splitVolume(title, volumeHint);
-    const v = parseInt(volume, 10);
-    if (nameKey(sr) === key && v > 0 && v < 400 && v > best) { best = v; source = src; }
+    const v = parseFloat(volume);
+    if (nameKey(sr) !== key || !(v > 0 && v < 400)) return;
+    if (!Number.isInteger(v)) { extras.add(v); return; }
+    if (v > best) { best = v; source = src; }
   };
   const jobs = [
     fetchText(`https://ndlsearch.ndl.go.jp/api/opensearch?title=${encodeURIComponent(series)}&cnt=200&mediatype=1`, 12000).then((xml) => {
@@ -1481,7 +1491,7 @@ async function fetchLatestVolume(series) {
   ];
   const res = await Promise.allSettled(jobs);
   if (res.every((r) => r.status === 'rejected')) throw new Error('検索サービスにつながりませんでした');
-  return best ? { volume: best, source } : null;
+  return best ? { volume: best, ...(extras.size ? { extras: extras.size } : {}), source } : null;
 }
 
 // AI（Claude）に Web 検索で最新巻を調べてもらう（APIキーがある場合のみ・有料）
@@ -1492,8 +1502,9 @@ async function aiLatestVolume(series, hint, kind = 'manga') {
     properties: {
       found: { type: 'boolean' },
       latest_volume: { type: 'integer', description: '日本で発売済みの単行本の最新巻の番号。分からなければ 0' },
+      extra_volumes: { type: 'integer', description: '「8.5巻」「13.5巻」のような番外編・設定資料集など、巻番号の間に出ている本の冊数。無ければ 0' },
     },
-    required: ['found', 'latest_volume'],
+    required: ['found', 'latest_volume', 'extra_volumes'],
     additionalProperties: false,
   };
   const messages = [{
@@ -1516,7 +1527,7 @@ async function aiLatestVolume(series, hint, kind = 'manga') {
     const texts = res.content.filter((b) => b.type === 'text').map((b) => b.text);
     let out;
     try { out = JSON.parse(texts[texts.length - 1] || ''); } catch (e) { throw new Error('AIの応答を読み取れませんでした'); }
-    return out.found && out.latest_volume > 0 ? { volume: out.latest_volume, source: 'ai' } : null;
+    return out.found && out.latest_volume > 0 ? { volume: out.latest_volume, ...(out.extra_volumes > 0 ? { extras: out.extra_volumes } : {}), source: 'ai' } : null;
   }
   throw new Error('AIの調査が終わりませんでした');
 }
