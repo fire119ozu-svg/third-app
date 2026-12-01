@@ -200,8 +200,9 @@ table.books th:nth-child(3) { width: 52px; }
 .t-title { overflow-wrap: anywhere; }
 html, body { max-width: 100%; overflow-x: clip; }
 .series-head { display: grid; grid-template-columns: 96px 1fr; gap: 12px; margin-bottom: 10px; align-items: start; }
-.series-head .cover { width: 96px; height: 136px; object-fit: cover; border-radius: 6px; box-shadow: 0 2px 8px rgba(120, 20, 35, .18); background: var(--chip); }
-.series-head .cover.noimg { display: flex; align-items: center; justify-content: center; }
+/* 表紙は縦横比を保って全体を表示（新書判・B6判など判型が違っても見切れない） */
+.series-head .cover { width: 96px; height: auto; max-height: 170px; object-fit: contain; border-radius: 4px; box-shadow: 0 2px 8px rgba(120, 20, 35, .18); background: var(--chip); }
+.series-head .cover.noimg { height: 136px; display: flex; align-items: center; justify-content: center; }
 .series-head .cover.noimg span { font-size: 11px; color: var(--muted); }
 .synopsis { min-width: 0; }
 .syn-text {
