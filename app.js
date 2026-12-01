@@ -205,10 +205,15 @@ function kanjiNum(k) {
   return total + cur;
 }
 const KANJI_DIGITS = '〇一二三四五六七八九十百';
-const VOL_MARK = '(?:巻ノ|巻の|巻之|第|vol\\.?|#)';
+// 「One piece 巻1」のように前に区切りがある単独の「巻」も巻数の印として扱う（「絵巻」などは対象外）
+const VOL_MARK = '(?:巻ノ|巻の|巻之|第|vol\\.?|#|(?<=[\\s.．・,、])巻)';
 // 作品名の末尾に残った「.」「巻ノ」などを落とす
 function cleanSeriesName(t) {
-  return norm(t).replace(new RegExp(`[\\s.．。・,、:：]*${VOL_MARK}?[\\s.．。・,、:：]*$`, 'i'), '').trim();
+  return fixSentenceCase(norm(t).replace(new RegExp(`[\\s.．。・,、:：]*${VOL_MARK}?[\\s.．。・,、:：]*$`, 'i'), '').trim());
+}
+// 国会図書館の「One piece」「Hunter x hunter」のような書き方（先頭だけ大文字）は、マンガの表記に多い大文字に直す
+function fixSentenceCase(t) {
+  return /^[A-Z][a-z]+(?: [a-z×x]+)+$/.test(t) ? t.toUpperCase().replace(/ X /g, '×') : t;
 }
 // 「Naruto. 巻ノ41 (自来也の選択!!)」「ONE PIECE 107」「鬼滅の刃 第23巻」などを 作品名 と 巻数 に分ける
 const VOL_NUM = '(\\d{1,4}(?:\\.\\d{1,2})?)'; // 13.5 のような小数の巻にも対応
@@ -2079,6 +2084,14 @@ function runMigrations() {
     }
     for (const b of state.books) {
       if (/^[^\s、]{1,3}、[^\s、]{1,3}$/.test(b.author || '')) b.author = b.author.replace('、', '');
+    }
+  });
+  // 「One piece 巻」のように末尾に「巻」が残った作品名・先頭だけ大文字の英字名を直す
+  once('fix-trailing-kan', () => {
+    for (const b of state.books) {
+      const fixed = cleanSeriesName(b.series);
+      if (!fixed || fixed === b.series) continue;
+      b.series = state.aliases[nameKey(fixed)] || fixed;
     }
   });
   // 表紙の取得元を増やしたので、保存済みの表紙・あらすじを取り直す
