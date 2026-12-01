@@ -35,6 +35,22 @@ const SHELF_PRESETS = [
   { id: 'margaret', names: ['マーガレット'], keywords: ['マーガレットコミックス', 'マーガレット'] },
   { id: 'ribon', names: ['りぼん'], keywords: ['りぼんマスコットコミックス', 'りぼん'] },
   { id: 'hanayume', names: ['花とゆめ'], keywords: ['花とゆめコミックス', '花とゆめ'] },
+  // ライトノベルのレーベル
+  { id: 'gcnovels', names: ['GCノベルズ', 'GC novels', 'GC NOVELS'], keywords: ['GCノベルズ', 'GC novels', 'GCノベルス'] },
+  { id: 'dengekibunko', names: ['電撃文庫'], keywords: ['電撃文庫'] },
+  { id: 'mfbunko', names: ['MF文庫J'], keywords: ['MF文庫J', 'MF文庫'] },
+  { id: 'mfbooks', names: ['MFブックス'], keywords: ['MFブックス', 'MF books'] },
+  { id: 'sneaker', names: ['スニーカー文庫'], keywords: ['角川スニーカー文庫', 'スニーカー文庫'] },
+  { id: 'fantasia', names: ['ファンタジア文庫'], keywords: ['富士見ファンタジア文庫', 'ファンタジア文庫'] },
+  { id: 'gagaga', names: ['ガガガ文庫'], keywords: ['ガガガ文庫'] },
+  { id: 'gabunko', names: ['GA文庫'], keywords: ['GA文庫'] },
+  { id: 'famitsu', names: ['ファミ通文庫'], keywords: ['ファミ通文庫'] },
+  { id: 'overlap', names: ['オーバーラップ文庫'], keywords: ['オーバーラップ文庫', 'オーバーラップノベルス'] },
+  { id: 'dashx', names: ['ダッシュエックス文庫'], keywords: ['ダッシュエックス文庫'] },
+  { id: 'hjbunko', names: ['HJ文庫'], keywords: ['HJ文庫', 'HJノベルス'] },
+  { id: 'ranobe', names: ['講談社ラノベ文庫'], keywords: ['講談社ラノベ文庫'] },
+  { id: 'kadokawabooks', names: ['カドカワBOOKS'], keywords: ['カドカワBOOKS', 'カドカワブックス'] },
+  { id: 'earthstar', names: ['アース・スターノベル'], keywords: ['アース・スターノベル', 'アース・スター ノベル'] },
 ];
 // タブは本が追加されたときに自動で作られる。レーベルも出版社も分からない本は「その他」
 const NO_TAB_NAME = 'その他';
@@ -102,7 +118,8 @@ function presetExists(p) {
   return state.shelves.some((sh) => sh.id === p.id || p.names.some((n) => nameKey(n) === nameKey(sh.name)));
 }
 function classify(book) {
-  const text = squash([book.label, book.publisher, book.series, book.title].join(' '));
+  // レーベル名だけで判定（出版社名「マイクロマガジン社」が「マガジン」に当たる、などを防ぐ）
+  const text = squash(book.label || '');
   let best = null;
   const consider = (keywords, id) => {
     for (const kw of keywords || []) {
@@ -194,27 +211,38 @@ function cleanSeriesName(t) {
   return norm(t).replace(new RegExp(`[\\s.．。・,、:：]*${VOL_MARK}?[\\s.．。・,、:：]*$`, 'i'), '').trim();
 }
 // 「Naruto. 巻ノ41 (自来也の選択!!)」「ONE PIECE 107」「鬼滅の刃 第23巻」などを 作品名 と 巻数 に分ける
+const VOL_NUM = '(\\d{1,4}(?:\\.\\d{1,2})?)'; // 13.5 のような小数の巻にも対応
+const volStr = (v) => String(parseFloat(v));
+// 「転生したらスライムだった件 = Regarding Reincarnated to Slime 13」の「= 英語の題名」を取り除く（巻数は残す）
+function stripParallelTitle(t) {
+  const m = t.match(/^(.*?)\s*[=＝]\s*(.*)$/);
+  if (!m || !m[1].trim()) return t;
+  const left = m[1].trim();
+  const num = m[2].match(new RegExp(`[\\s.．,]${VOL_NUM}\\s*巻?\\s*$`))?.[1];
+  return num && !/\d\s*巻?$/.test(left) ? `${left} ${num}` : left;
+}
+// 「Naruto. 巻ノ41 (自来也の選択!!)」「ONE PIECE 107」「鬼滅の刃 第23巻」「転スラ 13.5」などを 作品名 と 巻数 に分ける
 function splitVolume(title, volumeHint) {
   const toArabic = (x) => norm(x).replace(new RegExp(`(巻ノ|巻の|巻之|第)\\s*([${KANJI_DIGITS}]+)`, 'g'), (_, mk, k) => mk + kanjiNum(k));
-  let t = toArabic(title).replace(/\s+/g, ' ');
-  let vol = toArabic(volumeHint).match(/\d+/)?.[0] || '';
+  let t = stripParallelTitle(toArabic(title).replace(/\s+/g, ' '));
+  let vol = toArabic(volumeHint).match(/\d+(?:\.\d+)?/)?.[0] || '';
   // 末尾の (ジャンプコミックス) のようなレーベル表記を除去
   t = t.replace(/\s*[(（][^()（）]*(コミックス|COMICS|文庫|ノベルス)[^()（）]*[)）]\s*$/i, '');
   const sub = '(?:\\s*[(（「『〈【―\\-‐:：].*)?';
   const patterns = [
     // 「巻ノ41」「第23巻」「Vol.3」のように印が付いた巻数（後ろにサブタイトルがあってもよい）
-    new RegExp(`^(.*?)[\\s.．・,、]*${VOL_MARK}\\s*(\\d{1,4})\\s*巻?(?:[\\s(（「『〈【―\\-‐:：].*)?$`, 'i'),
-    // 「ONE PIECE 107」「BLEACH 74 (サブタイトル)」のように末尾の数字
-    new RegExp(`^(.*?)[\\s・]*[(（]?\\s*(\\d{1,4})\\s*[)）]?\\s*巻?${sub}$`),
+    new RegExp(`^(.*?)[\\s.．・,、]*${VOL_MARK}\\s*${VOL_NUM}\\s*巻?(?:[\\s(（「『〈【―\\-‐:：].*)?$`, 'i'),
+    // 「ONE PIECE 107」「BLEACH 74 (サブタイトル)」「転スラ 13.5」のように末尾の数字
+    new RegExp(`^(.*?)[\\s・]*[(（]?\\s*${VOL_NUM}\\s*[)）]?\\s*巻?${sub}$`),
   ];
   for (const re of patterns) {
     const m = t.match(re);
     if (!m || !cleanSeriesName(m[1])) continue;
-    const v = String(parseInt(m[2], 10));
+    const v = volStr(m[2]);
     if (!vol) vol = v;
-    if (String(parseInt(vol, 10)) === v) { t = cleanSeriesName(m[1]); break; }
+    if (volStr(vol) === v) { t = cleanSeriesName(m[1]); break; }
   }
-  return { series: t, volume: vol ? String(parseInt(vol, 10)) : '' };
+  return { series: cleanSeriesName(t) || t, volume: vol ? volStr(vol) : '' };
 }
 
 function cleanAuthor(a) {
@@ -580,7 +608,7 @@ function renderCandidate(row, c) {
     <div class="fields">
       <label class="cand-head full"><input type="checkbox" data-k="include" ${c.include ? 'checked' : ''}> 追加する</label>
       <input data-k="series" value="${esc(c.series)}" placeholder="タイトル" aria-label="タイトル" list="series-list">
-      <input data-k="volume" value="${esc(c.volume)}" placeholder="巻" inputmode="numeric" aria-label="巻">
+      <input data-k="volume" value="${esc(c.volume)}" placeholder="巻" inputmode="decimal" aria-label="巻">
       <input data-k="author" class="full" value="${esc(c.author)}" placeholder="著者" aria-label="著者">
       <select data-k="shelf" class="full" aria-label="分類">${shelfOptions(c.shelf)}</select>
       <select data-k="kind" class="full" aria-label="種類">${kindOptions(c.kind || 'manga')}</select>
@@ -1109,10 +1137,11 @@ function render() {
   const rows = list.map((g) => {
     g.books.sort((a, b) => (hasVol(a) ? parseFloat(a.volume) : -1) - (hasVol(b) ? parseFloat(b.volume) : -1));
     const nums = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger))].sort((a, b) => a - b);
+    const decimals = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter((v) => !Number.isInteger(v)))].sort((a, b) => a - b);
     const noVol = g.books.filter((b) => !hasVol(b)).length;
     const done = !!state.complete[nameKey(g.series)];
     const { latest, newer } = g.info;
-    const volText = [nums.length ? compressVolumes(nums) + '巻' : '', noVol ? (nums.length ? `＋巻数なし${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
+    const volText = [nums.length || decimals.length ? [nums.length ? compressVolumes(nums) : '', ...decimals].filter(Boolean).join(', ') + '巻' : '', noVol ? (nums.length ? `＋巻数なし${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
     const miss = missingVolumes(nums);
     const open = openSeries.has(g.key);
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
@@ -1906,6 +1935,20 @@ function runMigrations() {
   });
   // 表紙の取得元を増やしたので、保存済みの表紙・あらすじを取り直す
   once('refetch-meta-2', () => { state.meta = {}; });
+  // 「= 英語の題名」付きの作品名をまとめ、出版社名で誤って振り分けた本を直す
+  once('fix-parallel-and-publisher-shelf', () => {
+    for (const b of state.books) {
+      if (/[=＝]/.test(b.series)) b.series = cleanSeriesName(stripParallelTitle(b.series).replace(new RegExp(`\\s${VOL_NUM}\\s*$`), '')) || b.series;
+      const sh = state.shelves.find((x) => x.id === b.shelf);
+      if (!sh || sh.fallback) continue;
+      const kws = [...(sh.keywords || []), sh.name].map(squash).filter(Boolean);
+      const byLabel = kws.some((k) => squash(b.label || '').includes(k));
+      const byPublisher = kws.some((k) => squash(b.publisher || '').includes(k));
+      if (!byLabel && byPublisher) b.shelf = ensureShelf(classify(b));
+    }
+    const used = new Set(state.books.map((b) => b.shelf));
+    state.shelves = state.shelves.filter((x) => x.fallback || used.has(x.id));
+  });
   // 「タブなし」を「その他」に戻す
   once('other-tab-back', () => { const fb = fallbackShelf(); if (fb) fb.name = NO_TAB_NAME; });
   // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）
