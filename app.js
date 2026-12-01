@@ -1244,9 +1244,8 @@ function seriesHeadHtml(g) {
     : '<div class="cover noimg"><span>表紙なし</span></div>';
   const w = m.wiki;
   const syn = w
-    ? `<div class="synopsis"><p class="syn-text">${esc(w.text)}</p>
-        <p class="syn-src"><button type="button" class="linkish" data-act="syn-more">続きを表示</button>
-        ・ 出典: <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia「${esc(w.title)}」</a></p></div>`
+    ? `<div class="synopsis"><p class="syn-text">${esc(String(w.text).split('\n')[0])}</p>
+        <p class="syn-src">出典: <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia「${esc(w.title)}」</a></p></div>`
     : '<div class="synopsis"><p class="muted small">Wikipedia にあらすじが見つかりませんでした。</p></div>';
   return `<div class="series-head">${img}${syn}</div>
     <p class="meta-retry"><button type="button" class="linkish" data-act="meta-retry">表紙・あらすじを取り直す</button></p>`;
@@ -1269,25 +1268,40 @@ async function loadSeriesMeta(g, force = false) {
   }
 }
 
-// 1巻（無ければいちばん若い巻）の表紙画像の候補
+// ISBN-13（978〜）を ISBN-10 に
+function isbn13to10(isbn) {
+  if (!/^978\d{10}$/.test(isbn)) return '';
+  const b = isbn.slice(3, 12);
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += +b[i] * (10 - i);
+  const c = (11 - (sum % 11)) % 11;
+  return b + (c === 10 ? 'X' : String(c));
+}
+// 1巻（無ければいちばん若い巻）の表紙画像の候補（上から順に試し、読めなければ次へ）
 async function findCovers(g) {
   const vols = g.books.filter(hasVol).sort((a, b) => parseFloat(a.volume) - parseFloat(b.volume));
   const first = g.books.find((b) => volKey(b.volume) === '1') || vols[0] || g.books[0];
-  const urls = [];
-  const addIsbn = (isbn) => {
-    if (!isbn) return;
-    urls.push(`https://ndlsearch.ndl.go.jp/thumbnail/${isbn}.jpg`, `https://cover.openbd.jp/${isbn}.jpg`);
-  };
-  if (first?.cover) urls.push(first.cover);
-  addIsbn(first?.isbn);
-  if (!first?.isbn || volKey(first.volume) !== '1') {
-    // 1巻の ISBN をタイトル検索で探す
+  let isbn = normalizeIsbn(first?.isbn || '') || '';
+  let extra = first?.cover ? [first.cover] : [];
+  if (!isbn || volKey(first.volume) !== '1') {
+    // 1巻を持っていない・ISBN が無い → タイトル検索で1巻の ISBN を探す
     const hits = await searchByTitle(g.series).catch(() => []);
-    const one = hits.find((h) => nameKey(h.series) === nameKey(g.series) && h.volume === '1');
-    if (one) {
-      if (one.cover) urls.unshift(one.cover);
-      addIsbn(one.isbn);
-    }
+    const one = hits.find((h) => nameKey(h.series) === nameKey(g.series) && h.volume === '1' && h.isbn);
+    if (one) { isbn = one.isbn; if (one.cover) extra = [one.cover, ...extra]; }
+  }
+  const urls = [...extra];
+  if (isbn) {
+    // Google Books に表紙があれば候補に入れる
+    try {
+      const j = await fetchJson(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+      const t = j?.items?.[0]?.volumeInfo?.imageLinks;
+      const u = t?.thumbnail || t?.smallThumbnail;
+      if (u) urls.push(u.replace(/^http:/, 'https:').replace('&edge=curl', ''));
+    } catch (e) { /* 無くてもよい */ }
+    urls.push(`https://cover.openbd.jp/${isbn}.jpg`);
+    const i10 = isbn13to10(isbn);
+    if (i10) urls.push(`https://images-na.ssl-images-amazon.com/images/P/${i10}.09.LZZZZZZZ.jpg`);
+    urls.push(`https://ndlsearch.ndl.go.jp/thumbnail/${isbn}.jpg`);
   }
   return [...new Set(urls)];
 }
@@ -1327,7 +1341,7 @@ async function fetchWikiSynopsis(series, kind) {
     // あらすじの節が無ければ記事の冒頭
     const ex = await fetchJson(api + `action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(title)}`);
     const pg = Object.values(ex?.query?.pages || {})[0];
-    text = norm(pg?.extract || '').split(/\n+/).filter(Boolean).slice(0, 2).join('\n');
+    text = norm(pg?.extract || '').split(/\n+/).filter(Boolean)[0] || '';
   }
   return text ? { title, text: text.slice(0, 1200), url } : null;
 }
@@ -1335,9 +1349,7 @@ function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint').forEach((e) => e.remove());
   const ps = [...doc.querySelectorAll('p')].map((p) => p.textContent.replace(/\[\d+\]|\[注\s*\d+\]/g, '').trim()).filter((t) => t.length > 1);
-  const out = [];
-  for (const t of ps) { out.push(t); if (out.join('').length > 250 || out.length >= 3) break; }
-  return out.join('\n');
+  return ps[0] || ''; // 最初の段落（作品の概要）だけ
 }
 
 // 表紙が読めなければ次の候補へ（img の error はバブリングしないので capture で拾う）
@@ -1892,6 +1904,8 @@ function runMigrations() {
       if (/^[^\s、]{1,3}、[^\s、]{1,3}$/.test(b.author || '')) b.author = b.author.replace('、', '');
     }
   });
+  // 表紙の取得元を増やしたので、保存済みの表紙・あらすじを取り直す
+  once('refetch-meta-2', () => { state.meta = {}; });
   // 「タブなし」を「その他」に戻す
   once('other-tab-back', () => { const fb = fallbackShelf(); if (fb) fb.name = NO_TAB_NAME; });
   // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）

@@ -206,7 +206,6 @@ html, body { max-width: 100%; overflow-x: clip; }
 .synopsis { min-width: 0; }
 .syn-text {
   margin: 0; font-size: 13px; line-height: 1.7; white-space: pre-line;
-  display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden;
 }
 .synopsis.open .syn-text { -webkit-line-clamp: unset; display: block; }
 .syn-src { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
