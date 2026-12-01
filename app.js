@@ -31,6 +31,7 @@ let state = load();
 let currentTab = ALL;
 let openSeries = new Set();
 let query = '';
+let filterNew = false; // 「新刊あり」の作品だけ表示
 
 function load() {
   let s = null;
@@ -47,6 +48,7 @@ function load() {
 function upgrade(s) {
   s.complete = s.complete && typeof s.complete === 'object' ? s.complete : {}; // 作品名キー → true（完結・全巻そろい）
   s.aliases = s.aliases && typeof s.aliases === 'object' ? s.aliases : {}; // 検索で出た作品名 → 自分の表での作品名
+  s.latest = s.latest && typeof s.latest === 'object' ? s.latest : {}; // 作品名キー → { volume, checkedAt, source } 既刊の最新巻
   return s;
 }
 function save() {
@@ -942,14 +944,20 @@ function render() {
     g.books.push(b);
     if (!g.author && b.author) g.author = b.author;
   }
-  const list = [...groups.values()].sort((a, b) => a.series.localeCompare(b.series, 'ja'));
+  let list = [...groups.values()].sort((a, b) => a.series.localeCompare(b.series, 'ja'));
+  for (const g of list) g.info = seriesInfo(g);
+  const newCount = list.filter((g) => g.info.newer.length).length;
+  if (!newCount) filterNew = false;
+  if (filterNew) list = list.filter((g) => g.info.newer.length);
   const shelfName = (id) => state.shelves.find((s) => s.id === id)?.name || '';
 
   // 作品名の入力候補
   const names = [...new Set(state.books.map((b) => b.series))].sort((a, b) => a.localeCompare(b, 'ja'));
   $('#series-list').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
 
-  $('#summary').textContent = books.length ? `${list.length}作品 ・ ${books.length}冊` : '';
+  $('#summary').innerHTML = books.length ? `<span>${list.length}作品 ・ ${list.reduce((n, g) => n + g.books.length, 0)}冊</span>
+    ${newCount ? `<button class="chip-btn${filterNew ? ' on' : ''}" data-act="filter-new">新刊あり ${newCount}作品${filterNew ? ' ✕' : ''}</button>` : ''}
+    <button class="chip-btn" data-act="check-latest">既刊を調べる</button>` : '';
 
   if (!books.length) {
     $('#list').innerHTML = state.books.length
@@ -963,13 +971,17 @@ function render() {
     const nums = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger))].sort((a, b) => a - b);
     const noVol = g.books.filter((b) => !hasVol(b)).length;
     const done = !!state.complete[nameKey(g.series)];
+    const { latest, newer } = g.info;
     const volText = [nums.length ? compressVolumes(nums) + '巻' : '', noVol ? (nums.length ? `＋巻数なし${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
     const miss = missingVolumes(nums);
     const open = openSeries.has(g.key);
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
     let html = `<tr class="series" data-key="${esc(g.key)}">
       <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}</td>
-      <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}</td>
+      <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}${
+        latest ? (newer.length
+          ? `<div class="t-latest new">既刊${latest.volume}巻 ・ 未所持 ${esc(compressVolumes(newer))}</div>`
+          : `<div class="t-latest ok">既刊${latest.volume}巻まで所持</div>`) : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
       html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3"><div class="vol-chips">${g.books.map((b) =>
@@ -977,9 +989,11 @@ function render() {
         <div class="series-ops">
           <button class="btn small-btn" data-sop="add">＋巻を追加</button>
           <button class="btn small-btn" data-sop="complete">${done ? '完結を解除' : '完結にする'}</button>
+          <button class="btn small-btn" data-sop="latest">既刊を調べる</button>
+          <button class="btn small-btn" data-sop="latest-manual">既刊を入力</button>
           <button class="btn small-btn" data-sop="move">タブを移動</button>
           <button class="btn small-btn" data-sop="rename">作品名を変更</button>
-        </div></td></tr>`;
+        </div>${latest ? `<p class="muted small latest-note">既刊情報: ${latest.volume}巻（${esc(SOURCE_NAMES[latest.source] || '')}・${esc(String(latest.checkedAt).slice(0, 10))}確認）</p>` : ''}</td></tr>`;
     }
     return html;
   }).join('');
@@ -1021,11 +1035,24 @@ function seriesOp(op, key) {
     openMoveDialog(books, key);
     return;
   }
+  if (op === 'latest') {
+    checkLatest([{ series: name, books }], { interactive: true });
+    return;
+  }
+  if (op === 'latest-manual') {
+    const cur = state.latest[k]?.volume || '';
+    const v = prompt(`「${name}」の既刊（最新巻の番号）を入力してください。空にすると消去します。`, cur);
+    if (v === null) return;
+    const n = parseInt(norm(v), 10);
+    if (n > 0) state.latest[k] = { volume: n, checkedAt: new Date().toISOString(), source: 'manual' };
+    else delete state.latest[k];
+  }
   if (op === 'rename') {
     const nn = norm(prompt('新しい作品名', name) || '');
     if (!nn || nn === name) return;
     books.forEach((b) => { b.series = nn; });
     if (state.complete[k]) { delete state.complete[k]; state.complete[nameKey(nn)] = true; }
+    if (state.latest[k]) { state.latest[nameKey(nn)] = state.latest[k]; delete state.latest[k]; }
     state.aliases[k] = nn;
     for (const [a, v] of Object.entries(state.aliases)) if (nameKey(v) === k) state.aliases[a] = nn;
     openSeries.delete(key);
@@ -1034,6 +1061,168 @@ function seriesOp(op, key) {
   save();
   render();
 }
+/* ---------------- 既刊（最新巻）の確認 ---------------- */
+
+const SOURCE_NAMES = { ndl: '国立国会図書館', google: 'Google Books', ai: 'AI調べ', manual: '手入力' };
+
+// 作品ごとの「既刊」と「まだ持っていない新しい巻」
+function seriesInfo(g) {
+  const nums = g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger);
+  const maxOwned = nums.length ? Math.max(...nums) : 0;
+  const latest = state.latest[nameKey(g.series)] || null;
+  const newer = [];
+  if (latest && latest.volume > maxOwned) for (let v = maxOwned + 1; v <= latest.volume; v++) newer.push(v);
+  return { latest, newer, maxOwned };
+}
+
+// 書誌データベースで、同じ作品名の本の最大巻数を調べる（無料）
+async function fetchLatestVolume(series) {
+  const key = nameKey(series);
+  let best = 0, source = '';
+  const take = (title, volumeHint, src) => {
+    const { series: sr, volume } = splitVolume(title, volumeHint);
+    const v = parseInt(volume, 10);
+    if (nameKey(sr) === key && v > 0 && v < 400 && v > best) { best = v; source = src; }
+  };
+  const jobs = [
+    fetchText(`https://ndlsearch.ndl.go.jp/api/opensearch?title=${encodeURIComponent(series)}&cnt=200&mediatype=1`, 12000).then((xml) => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      for (const item of doc.getElementsByTagName('item')) {
+        const tag = (n) => item.getElementsByTagName(n)[0]?.textContent || '';
+        take(tag('title'), tag('dcndl:volume'), 'ndl');
+      }
+    }),
+    fetchJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + series)}&maxResults=40&orderBy=newest&langRestrict=ja`).then((j) => {
+      for (const it of j.items || []) {
+        const v = it.volumeInfo || {};
+        take([v.title, v.subtitle].filter(Boolean).join(' '), '', 'google');
+      }
+    }),
+  ];
+  const res = await Promise.allSettled(jobs);
+  if (res.every((r) => r.status === 'rejected')) throw new Error('検索サービスにつながりませんでした');
+  return best ? { volume: best, source } : null;
+}
+
+// AI（Claude）に Web 検索で最新巻を調べてもらう（APIキーがある場合のみ・有料）
+async function aiLatestVolume(series, hint) {
+  const client = await getClaude();
+  const schema = {
+    type: 'object',
+    properties: {
+      found: { type: 'boolean' },
+      latest_volume: { type: 'integer', description: '日本で発売済みの単行本の最新巻の番号。分からなければ 0' },
+    },
+    required: ['found', 'latest_volume'],
+    additionalProperties: false,
+  };
+  const messages = [{
+    role: 'user',
+    content: `日本のマンガ単行本「${series}」${hint ? `（${hint}）` : ''}について、今日（${new Date().toISOString().slice(0, 10)}）時点で発売済みの最新巻の番号を Web で調べてください。`
+      + '発売予定の巻は含めず、外伝・スピンオフ・小説版は別作品として数えないでください。確信が持てなければ found を false にしてください。',
+  }];
+  for (let turn = 0; turn < 4; turn++) {
+    const res = await client.beta.messages.create({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }],
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+      messages,
+    });
+    if (res.stop_reason === 'refusal') throw new Error('AIが調査を断りました');
+    if (res.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: res.content }); continue; }
+    const texts = res.content.filter((b) => b.type === 'text').map((b) => b.text);
+    let out;
+    try { out = JSON.parse(texts[texts.length - 1] || ''); } catch (e) { throw new Error('AIの応答を読み取れませんでした'); }
+    return out.found && out.latest_volume > 0 ? { volume: out.latest_volume, source: 'ai' } : null;
+  }
+  throw new Error('AIの調査が終わりませんでした');
+}
+
+let checkingLatest = false;
+// targets: [{ series, books }]
+async function checkLatest(targets, { interactive = false } = {}) {
+  if (checkingLatest) { toast('既刊を調べている途中です'); return; }
+  checkingLatest = true;
+  const failed = [];
+  let updated = 0, done = 0, netError = 0;
+  try {
+    const queue = [...targets];
+    const worker = async () => {
+      while (queue.length) {
+        const t = queue.shift();
+        toast(`既刊を調べています… ${++done}/${targets.length}`, 0);
+        try {
+          const r = await fetchLatestVolume(t.series);
+          if (r) { state.latest[nameKey(t.series)] = { ...r, checkedAt: new Date().toISOString() }; updated++; } else failed.push(t);
+        } catch (e) { netError++; failed.push(t); }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    save();
+    render();
+    $('#toast').hidden = true;
+
+    if (failed.length && getApiKey()) {
+      const names = failed.slice(0, 8).map((t) => t.series).join('、') + (failed.length > 8 ? ' など' : '');
+      if (confirm(`${failed.length}作品は無料の検索で既刊が見つかりませんでした（${names}）。\n\nAI（Web検索）で調べますか？\n1作品あたり十数円ほどのAPI利用料がかかります。`)) {
+        let n = 0;
+        for (const t of [...failed]) {
+          toast(`AIで既刊を調べています… ${++n}/${failed.length}`, 0);
+          try {
+            const b = t.books[0] || {};
+            const r = await aiLatestVolume(t.series, [b.author, b.label || b.publisher].filter(Boolean).join('、'));
+            if (r) { state.latest[nameKey(t.series)] = { ...r, checkedAt: new Date().toISOString() }; updated++; failed.splice(failed.indexOf(t), 1); }
+          } catch (e) {
+            toast(describeApiError(e));
+            break;
+          }
+          save();
+          render();
+        }
+        $('#toast').hidden = true;
+      }
+    }
+    let msg = `${updated}作品の既刊を確認しました。`;
+    if (failed.length) msg += `\n見つからなかった作品: ${failed.length}（作品を開いて「既刊を入力」で手入力できます）`;
+    if (netError && netError === targets.length) msg = '検索サービスにつながりませんでした。通信状態を確認してください。';
+    if (interactive && targets.length === 1) {
+      const r = state.latest[nameKey(targets[0].series)];
+      toast(failed.length ? `見つかりませんでした。「既刊を入力」で手入力できます` : `既刊${r.volume}巻でした`, 4000);
+    } else {
+      alert(msg);
+    }
+  } finally {
+    checkingLatest = false;
+  }
+}
+
+$('#summary').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  if (btn.dataset.act === 'filter-new') { filterNew = !filterNew; render(); return; }
+  if (btn.dataset.act === 'check-latest') {
+    // 表示中のタブの作品のうち、完結済みと 7日以内に確認済みのものは除く
+    const recent = Date.now() - 7 * 864e5;
+    const groups = new Map();
+    for (const b of state.books) {
+      if (currentTab !== ALL && b.shelf !== currentTab) continue;
+      const k = nameKey(b.series);
+      if (state.complete[k]) continue;
+      const l = state.latest[k];
+      if (l && (l.source === 'manual' || Date.parse(l.checkedAt) > recent)) continue;
+      if (!groups.has(k)) groups.set(k, { series: b.series, books: [] });
+      groups.get(k).books.push(b);
+    }
+    const targets = [...groups.values()];
+    if (!targets.length) { toast('調べる作品はありません（完結済み・7日以内に確認済みを除く）'); return; }
+    if (!confirm(`${targets.length}作品の既刊を調べます（完結済み・最近確認した作品は除きます）。\n少し時間がかかります。よろしいですか？`)) return;
+    checkLatest(targets);
+  }
+});
+
 // 作品（全巻）をまとめて別のタブへ移す
 let moving = null;
 function openMoveDialog(books, key) {
