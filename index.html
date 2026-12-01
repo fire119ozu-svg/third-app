@@ -59,6 +59,8 @@
   <form method="dialog" id="edit-form">
     <h2 id="edit-title">本を編集</h2>
     <label>タイトル（作品名）<input name="series" required list="series-list"></label>
+    <button type="button" id="title-search-btn" class="btn small-btn">🔍 タイトルで検索（ISBNの無い本など）</button>
+    <div id="title-results" class="title-results"></div>
     <label>巻数<input name="volume" inputmode="numeric" placeholder="例: 12"></label>
     <label>著者<input name="author"></label>
     <label>出版社<input name="publisher"></label>

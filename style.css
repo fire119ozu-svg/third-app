@@ -159,3 +159,9 @@ dialog.live video { width: 100%; height: 100%; object-fit: cover; display: block
 }
 .series-ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .small-btn { font-size: 13px; padding: 6px 10px; }
+.title-results { max-height: 40vh; overflow-y: auto; margin-top: 6px; }
+.title-results .result {
+  display: block; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; margin: 4px 0; color: var(--text);
+}
+.title-results .result span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }

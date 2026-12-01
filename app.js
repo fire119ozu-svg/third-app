@@ -106,10 +106,14 @@ function splitVolume(title, volumeHint) {
 
 function cleanAuthor(a) {
   return norm(a)
-    .replace(/[／/]\s*(著|作|画|原作|漫画|作画|絵|文|編|監修|著者)/g, '')
-    .replace(/,?\s*\d{4}-?(\d{4})?/g, '')
-    .replace(/\s*,\s*/g, '、')
-    .trim();
+    .split(/\s*[,、，;；]\s*|\s+[/／]\s+/)
+    .map((x) => x
+      .replace(/[／/]?\s*(著者|原作|漫画|作画|監修|キャラクター原案|著|作|画|絵|文|編)$/, '')
+      .replace(/\s*\d{4}-?(\d{4})?$/, '')
+      .trim())
+    .filter(Boolean)
+    .filter((x, i, arr) => arr.indexOf(x) === i)
+    .join('、');
 }
 
 /* ---------------- ISBN ---------------- */
@@ -268,6 +272,77 @@ async function fromNDL(isbn) {
   };
 }
 
+// タイトルで検索（ISBN の無い本・読み取れない本用）
+async function searchByTitle(q) {
+  q = norm(q);
+  if (!q) return [];
+  const out = [];
+  const push = (r) => {
+    const { series, volume } = splitVolume(r.title, r.volumeHint);
+    const isbn = normalizeIsbn(r.isbn || '') || '';
+    const item = { title: norm(r.title), series, volume, author: cleanAuthor(r.author), publisher: norm(r.publisher), label: norm(r.label), isbn };
+    const dup = out.find((x) => (isbn && x.isbn === isbn) || (nameKey(x.series) === nameKey(series) && x.volume === volume && nameKey(x.publisher) === nameKey(item.publisher)));
+    if (dup) { for (const k of Object.keys(item)) if (!dup[k] && item[k]) dup[k] = item[k]; } else out.push(item);
+  };
+  const jobs = [
+    fetchText(`https://ndlsearch.ndl.go.jp/api/opensearch?title=${encodeURIComponent(q)}&cnt=40`).then((xml) => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      for (const item of doc.getElementsByTagName('item')) {
+        const tag = (name) => item.getElementsByTagName(name)[0]?.textContent || '';
+        const isbn = [...item.getElementsByTagName('dc:identifier')].find((e) => /ISBN/i.test(e.getAttribute('xsi:type') || ''))?.textContent || '';
+        push({ title: tag('title'), volumeHint: tag('dcndl:volume'), author: tag('dc:creator') || tag('author'), publisher: tag('dc:publisher'), label: tag('dcndl:seriesTitle'), isbn });
+      }
+    }),
+    fetchJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=40&langRestrict=ja`).then((j) => {
+      for (const it of j.items || []) {
+        const v = it.volumeInfo || {};
+        const ids = v.industryIdentifiers || [];
+        const isbn = (ids.find((x) => x.type === 'ISBN_13') || ids.find((x) => x.type === 'ISBN_10'))?.identifier || '';
+        push({ title: [v.title, v.subtitle].filter(Boolean).join(' '), volumeHint: '', author: (v.authors || []).join('、'), publisher: v.publisher || '', label: '', isbn });
+      }
+    }),
+  ];
+  const res = await Promise.allSettled(jobs);
+  if (res.every((r) => r.status === 'rejected')) throw new Error('検索サービスにつながりませんでした');
+  const qk = nameKey(q);
+  return out
+    .filter((x) => x.series)
+    .sort((a, b) => (nameKey(b.series).startsWith(qk) - nameKey(a.series).startsWith(qk))
+      || a.series.localeCompare(b.series, 'ja') || (parseFloat(a.volume) || 0) - (parseFloat(b.volume) || 0))
+    .slice(0, 60);
+}
+
+$('#title-search-btn').addEventListener('click', async () => {
+  const f = $('#edit-form');
+  const box = $('#title-results');
+  const q = f.series.value;
+  if (!norm(q)) { toast('タイトルを入力してから検索してください'); f.series.focus(); return; }
+  box.innerHTML = '<p class="muted small">検索中…</p>';
+  try {
+    const list = await searchByTitle(q);
+    if (!list.length) { box.innerHTML = '<p class="muted small">見つかりませんでした。そのまま手入力で保存できます。</p>'; return; }
+    box.innerHTML = '<p class="muted small">該当する本をタップすると入力されます</p>' + list.map((x, i) =>
+      `<button type="button" class="result" data-i="${i}"><b>${esc(x.series)}${x.volume ? ' ' + esc(x.volume) + '巻' : ''}</b>
+       <span>${esc([x.author, x.label || x.publisher].filter(Boolean).join(' ・ '))}</span></button>`).join('');
+    box.onclick = (e) => {
+      const btn = e.target.closest('.result');
+      if (!btn) return;
+      const x = list[+btn.dataset.i];
+      const r = resolveSeries(x.series);
+      f.series.value = r.series;
+      f.volume.value = x.volume;
+      f.author.value = x.author;
+      f.publisher.value = x.publisher;
+      f.label.value = x.label;
+      f.isbn.value = x.isbn;
+      if (!editingId) f.shelf.value = r.shelf || classify(x);
+      box.innerHTML = '';
+    };
+  } catch (err) {
+    box.innerHTML = `<p class="muted small">${esc(err.message)}</p>`;
+  }
+});
+
 const lookupCache = new Map();
 async function lookup(isbn) {
   if (lookupCache.has(isbn)) return lookupCache.get(isbn);
@@ -408,6 +483,82 @@ function makeBook(c) {
   };
 }
 
+/* ---------------- 文字認識（OCR）で ISBN を読む ---------------- */
+// バーコードが無い本でも、裏表紙や奥付に印刷された「ISBN978-4-06-376578-6」の文字から読み取る
+
+function isIsbn10(c) {
+  if (!/^\d{9}[\dX]$/.test(c)) return false;
+  let sum = 0;
+  for (let i = 0; i < 10; i++) sum += (c[i] === 'X' ? 10 : +c[i]) * (10 - i);
+  return sum % 11 === 0;
+}
+
+// OCR の結果の文字列から ISBN を拾う（チェックディジットが合うものだけ）
+function findIsbnsInText(text) {
+  const found = new Set();
+  const fixed = norm(text).toUpperCase().replace(/O/g, '0');
+  for (const line of fixed.split(/\n/)) {
+    const digits = line.replace(/[^0-9X]/g, '');
+    for (let i = 0; i + 13 <= digits.length; i++) {
+      const c = digits.slice(i, i + 13);
+      if (isIsbn13(c)) found.add(c);
+    }
+    // 古い本の10桁 ISBN（「ISBN」の後ろにあるものだけ）
+    const m = line.match(/ISBN[^0-9]{0,3}([0-9][0-9\s\-‐−]{8,16}[0-9X])/);
+    if (m) {
+      const c = m[1].replace(/[^0-9X]/g, '');
+      if (c.length === 10 && isIsbn10(c)) found.add(isbn10to13(c));
+    }
+  }
+  return [...found];
+}
+
+let ocrWorkerPromise = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => reject(new Error('文字認識の準備に失敗しました（通信を確認してください）'));
+    document.head.appendChild(el);
+  });
+}
+function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = (async () => {
+      const base = new URL('vendor/tesseract/', location.href).href;
+      if (!window.Tesseract) await loadScript(base + 'tesseract.min.js');
+      const w = await Tesseract.createWorker('eng', 1, {
+        workerPath: base + 'worker.min.js', corePath: base + 'core/', langPath: base + 'lang',
+      });
+      await w.setParameters({ tessedit_char_whitelist: 'ISBN0123456789-X', tessedit_pageseg_mode: '11' });
+      return w;
+    })().catch((e) => { ocrWorkerPromise = null; throw e; });
+  }
+  return ocrWorkerPromise;
+}
+
+async function ocrImageFile(file, onProgress) {
+  const worker = await getOcrWorker();
+  const { img, url } = await loadImage(file);
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const found = new Set();
+  try {
+    // 写真全体 → 上半分・下半分を拡大、の順に試す（ISBN の文字は小さいことが多いため）
+    const regions = [[0, 0, W, H, 2400], [0, 0, W, H * 0.55, 2400], [0, H * 0.45, W, H * 0.55, 2400]];
+    for (let i = 0; i < regions.length; i++) {
+      onProgress?.(i, regions.length);
+      const [x, y, w, h, m] = regions[i];
+      const { data } = await worker.recognize(cropTo(img, x, y, w, h, m));
+      findIsbnsInText(data.text).forEach((c) => found.add(c));
+      if (found.size) break;
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  return [...found];
+}
+
 /* ---------------- 写真から追加 ---------------- */
 
 $('#photo-input').addEventListener('change', async (e) => {
@@ -417,16 +568,25 @@ $('#photo-input').addEventListener('change', async (e) => {
   toast('バーコードを読み取り中…', 0);
   const all = new Set();
   let failed = 0;
-  for (const f of files) {
+  for (const [n, f] of files.entries()) {
     try {
-      const r = await scanImageFile(f);
+      let r = await scanImageFile(f);
+      if (!r.length) {
+        // バーコードが無い → 印刷された ISBN の文字を読む
+        const head = files.length > 1 ? `(${n + 1}/${files.length}) ` : '';
+        toast(`${head}バーコードが無いので、ISBNの文字を読み取り中…${ocrWorkerPromise ? '' : '（初回は準備に少し時間がかかります）'}`, 0);
+        r = await ocrImageFile(f);
+      }
       if (!r.length) failed++;
       r.forEach((x) => all.add(x));
-    } catch (err) { failed++; }
+    } catch (err) {
+      failed++;
+      console.warn(err);
+    }
   }
   $('#toast').hidden = true;
   if (!all.size) {
-    if (confirm('バーコード（ISBN）を読み取れませんでした。\n裏表紙のバーコードが大きく・まっすぐ写るように撮り直すか、手入力してください。\n\n手入力しますか？')) openEdit(null);
+    if (confirm('ISBN を読み取れませんでした。\n\n・バーコードか「ISBN978-…」の文字が大きく・はっきり写るように撮り直す\n・ISBN の無い本は、手入力画面の「タイトルで検索」を使う\n\n手入力画面を開きますか？')) openEdit(null);
     return;
   }
   const msg = `${all.size}冊のISBNを読み取りました` + (failed ? `（${failed}枚は読み取れず）` : '');
@@ -517,6 +677,7 @@ function openEdit(id, preset) {
   f.read.checked = !!b.read;
   f.memo.value = b.memo || '';
   $('#edit-delete').hidden = !id;
+  $('#title-results').innerHTML = '';
   $('#dlg-edit').showModal();
 }
 
@@ -986,4 +1147,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 navigator.storage?.persist?.().catch(() => {});
 
 // テスト用に一部の関数を公開
-window.__hondana = { readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
+window.__hondana = { findIsbnsInText, ocrImageFile, searchByTitle, readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
