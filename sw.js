@@ -1,5 +1,5 @@
 // オフラインでも開けるようにアプリ本体をキャッシュする
-const CACHE = 'hondana-v29';
+const CACHE = 'hondana-v30';
 const ASSETS = [
   './', 'index.html', 'style.css', 'app.js', 'vendor/zxing.min.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

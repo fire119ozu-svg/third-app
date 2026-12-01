@@ -1235,11 +1235,11 @@ function render() {
     const open = openSeries.has(g.key);
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
     let html = `<tr class="series" data-key="${esc(g.key)}">
-      <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}</td>
-      <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}${
+      <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}${
         latest ? (g.info.hasNew
           ? `<div class="t-latest new">${latestLabel(latest)} ・ 未所持 ${esc([newer.length ? compressVolumes(newer) + '巻' : '', g.info.extrasMissing ? `番外編${g.info.extrasMissing}冊` : ''].filter(Boolean).join('、'))}</div>`
           : `<div class="t-latest ok">${latestLabel(latest)}まで所持</div>`) : ''}</td>
+      <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
       html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3">${seriesHeadHtml(g)}<div class="vol-chips">${g.books.map((b) =>
