@@ -510,6 +510,7 @@ function makeBook(c) {
     read: !!c.read,
     memo: c.memo || '',
     addedAt: new Date().toISOString(),
+    ...(c.source ? { source: c.source } : {}), // 'excel' = Excel から読み込んだ本
   };
 }
 
@@ -1486,7 +1487,7 @@ function importSheets(sheets) {
       if (r[0] === true) state.complete[nameKey(title)] = true;
       const add = (volume) => {
         if (volume !== '' && findSame(title, volume)) { result.skipped++; return; }
-        state.books.push(makeBook({ series: title, title, volume: String(volume), shelf: shelf.id }));
+        state.books.push(makeBook({ series: title, title, volume: String(volume), shelf: shelf.id, source: 'excel' }));
         result.books++;
       };
       if (vols.length) vols.forEach(add);
@@ -1504,6 +1505,34 @@ function importSheets(sheets) {
   }
   return result;
 }
+
+// Excel から読み込んだ本を見分ける。
+// 目印（source: 'excel'）が付く前に読み込んだ本は、「ISBN・著者・レーベル・出版社・メモが無く、
+// 同じ秒に20冊以上まとめて登録された本」を Excel 由来とみなす（写真や手入力の本は1冊ずつ登録されるため）
+function excelBooks() {
+  const perSecond = {};
+  for (const b of state.books) { const k = String(b.addedAt).slice(0, 19); perSecond[k] = (perSecond[k] || 0) + 1; }
+  return state.books.filter((b) => b.source === 'excel' || (!b.source && !b.isbn && !b.author && !b.label && !b.publisher && !b.memo
+    && perSecond[String(b.addedAt).slice(0, 19)] >= 20));
+}
+
+$('#delete-excel').addEventListener('click', async () => {
+  const targets = excelBooks();
+  if (!targets.length) { alert('Excelから読み込んだ本はありません。'); return; }
+  const others = state.books.length - targets.length;
+  if (!confirm(`Excelから読み込んだ本 ${targets.length}冊を削除します。\n写真・手入力で登録した本（${others}冊）は残ります。\n\n念のため、先にバックアップを保存することをおすすめします。削除しますか？`)) return;
+  const ids = new Set(targets.map((b) => b.id));
+  state.books = state.books.filter((b) => !ids.has(b.id));
+  // 本が無くなった作品の「完結」「既刊」情報も消す
+  const left = new Set(state.books.map((b) => nameKey(b.series)));
+  for (const k of Object.keys(state.complete)) if (!left.has(k)) delete state.complete[k];
+  for (const k of Object.keys(state.latest)) if (!left.has(k) && state.latest[k].source !== 'manual') delete state.latest[k];
+  openSeries.clear();
+  save();
+  renderShelfEditor();
+  render();
+  toast(`${targets.length}冊を削除しました`);
+});
 
 $('#import-xlsx').addEventListener('change', async (e) => {
   const f = e.target.files[0];
@@ -1555,4 +1584,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 navigator.storage?.persist?.().catch(() => {});
 
 // テスト用に一部の関数を公開
-window.__hondana = { readBooksWithClaude, enrichReadBook, findIsbnsInText, ocrImageFile, searchByTitle, readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
+window.__hondana = { excelBooks, readBooksWithClaude, enrichReadBook, findIsbnsInText, ocrImageFile, searchByTitle, readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
