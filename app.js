@@ -19,9 +19,25 @@ const SHELF_PRESETS = [
   { id: 'dragonage', names: ['ドラゴンコミックAGE', 'ドラゴンコミックスエイジ', 'ドラゴンエイジ'], keywords: ['ドラゴンコミックスエイジ', 'ドラゴンコミックス', 'ドラゴンエイジ', 'DRAGON COMICS AGE'] },
   { id: 'sirius', names: ['シリウス', 'シリウスコミックス', '月刊少年シリウス'], keywords: ['講談社コミックス シリウス', '講談社コミックスシリウス', 'シリウスコミックス', 'SIRIUS COMICS', '少年シリウス', 'シリウス', 'SKC'] },
   { id: 'yj', names: ['ヤンジャン', 'ヤングジャンプ'], keywords: ['ヤングジャンプ', 'ヤンジャン'] },
+  { id: 'yanmaga', names: ['ヤンマガ', 'ヤングマガジン'], keywords: ['講談社コミックスヤングマガジン', 'ヤングマガジン', 'ヤンマガ'] },
+  { id: 'gekkanmaga', names: ['月刊マガジン', '月刊少年マガジン'], keywords: ['講談社コミックス月刊マガジン', '月刊少年マガジン', '月刊マガジン', '月マガ'] },
+  { id: 'afternoon', names: ['アフタヌーン'], keywords: ['講談社コミックスアフタヌーン', 'アフタヌーンKC', 'アフタヌーン'] },
+  { id: 'morning', names: ['モーニング'], keywords: ['講談社コミックスモーニング', 'モーニングKC', 'モーニング'] },
+  { id: 'bessatsumaga', names: ['別冊マガジン', '別マガ'], keywords: ['講談社コミックス別冊少年マガジン', '別冊少年マガジン', '別マガ'] },
+  { id: 'magapoke', names: ['マガポケ', 'マガジンポケット'], keywords: ['マガジンポケット', 'マガポケ'] },
+  { id: 'jumpplus', names: ['ジャンプ+', '少年ジャンプ+'], keywords: ['ジャンプコミックス+', 'ジャンプ+', '少年ジャンプ+'] },
+  { id: 'jsq', names: ['ジャンプSQ', 'ジャンプスクエア'], keywords: ['ジャンプコミックスSQ', 'ジャンプSQ', 'ジャンプスクエア'] },
+  { id: 'big', names: ['ビッグコミックス', 'ビッグコミック'], keywords: ['ビッグコミックス', 'ビッグコミック', 'スピリッツ'] },
+  { id: 'gbunko', names: ['少年サンデーS'], keywords: ['少年サンデーコミックススペシャル'] },
+  { id: 'kadokawa', names: ['角川コミックス・エース', '角川'], keywords: ['角川コミックス・エース', 'カドカワコミックス・エース', '角川コミックス', 'カドカワコミックス', '少年エース'] },
+  { id: 'dengeki', names: ['電撃コミックス'], keywords: ['電撃コミックス', '電撃大王'] },
+  { id: 'mf', names: ['MFコミックス'], keywords: ['MFコミックス', 'コミックアライブ'] },
+  { id: 'margaret', names: ['マーガレット'], keywords: ['マーガレットコミックス', 'マーガレット'] },
+  { id: 'ribon', names: ['りぼん'], keywords: ['りぼんマスコットコミックス', 'りぼん'] },
+  { id: 'hanayume', names: ['花とゆめ'], keywords: ['花とゆめコミックス', '花とゆめ'] },
 ];
+// タブは本が追加されたときに自動で作られるので、最初は「その他」だけ
 const DEFAULT_SHELVES = [
-  ...SHELF_PRESETS.filter((p) => p.id !== 'yj').map((p) => ({ id: p.id, name: p.names[0], keywords: [...p.keywords] })),
   { id: 'other', name: 'その他', keywords: [], fallback: true },
 ];
 
@@ -76,20 +92,65 @@ function toast(msg, ms = 2600) {
 
 /* ---------------- 分類 ---------------- */
 
-// 文中で最も前に出てくるキーワードを優先し、同じ位置なら長い方を採用
+// 文中で最も前に出てくるキーワードを優先し、同じ位置なら長い方を採用（空白は無視）
 // （「ヤングジャンプコミックス」を「ジャンプ」ではなく「ヤンジャン」に振り分けるため）
+// 戻り値: 既存タブの id / 'preset:<id>'（まだ無い既知のタブ）/ 'label:<レーベル名>'（新しいタブ）/ 「その他」の id
+const squash = (x) => norm(x).toLowerCase().replace(/\s+/g, '');
+function presetExists(p) {
+  return state.shelves.some((sh) => sh.id === p.id || p.names.some((n) => nameKey(n) === nameKey(sh.name)));
+}
 function classify(book) {
-  const text = norm([book.label, book.publisher, book.series, book.title].join(' ')).toLowerCase();
+  const text = squash([book.label, book.publisher, book.series, book.title].join(' '));
   let best = null;
-  for (const sh of state.shelves) {
-    for (const kw of sh.keywords || []) {
-      const k = norm(kw).toLowerCase();
+  const consider = (keywords, id) => {
+    for (const kw of keywords || []) {
+      const k = squash(kw);
       const pos = k ? text.indexOf(k) : -1;
       if (pos < 0) continue;
-      if (!best || pos < best.pos || (pos === best.pos && k.length > best.len)) best = { pos, len: k.length, id: sh.id };
+      if (!best || pos < best.pos || (pos === best.pos && k.length > best.len)) best = { pos, len: k.length, id };
     }
+  };
+  for (const sh of state.shelves) consider([...(sh.keywords || []), sh.fallback ? '' : sh.name], sh.id);
+  for (const p of SHELF_PRESETS) if (!presetExists(p)) consider(p.keywords, 'preset:' + p.id);
+  if (best) return best.id;
+  const label = cleanLabel(book.label);
+  return label ? 'label:' + label : fallbackShelf().id;
+}
+function cleanLabel(label) {
+  const l = norm(label).replace(/[\s　]+/g, ' ').replace(/^(講談社|集英社|小学館|KADOKAWA|秋田書店|スクウェア・エニックス)\s*/, '').trim();
+  return l.length > 20 ? l.slice(0, 20) : l;
+}
+// 'preset:' / 'label:' の仮の id を、実際のタブ（無ければ作る）に変える
+function ensureShelf(id) {
+  if (!id) return fallbackShelf().id;
+  let sh = null;
+  if (id.startsWith('preset:')) {
+    const p = SHELF_PRESETS.find((x) => x.id === id.slice(7));
+    if (!p) return fallbackShelf().id;
+    sh = state.shelves.find((x) => x.id === p.id || p.names.some((n) => nameKey(n) === nameKey(x.name)));
+    if (!sh) sh = { id: p.id, name: p.names[0], keywords: [...p.keywords] };
+  } else if (id.startsWith('label:')) {
+    const name = id.slice(6);
+    sh = state.shelves.find((x) => nameKey(x.name) === nameKey(name));
+    if (!sh) sh = { id: uid(), name, keywords: [name] };
+  } else {
+    return state.shelves.some((x) => x.id === id) ? id : fallbackShelf().id;
   }
-  return best ? best.id : fallbackShelf().id;
+  if (!state.shelves.includes(sh)) {
+    const idx = state.shelves.findIndex((x) => x.fallback);
+    idx >= 0 ? state.shelves.splice(idx, 0, sh) : state.shelves.push(sh);
+  }
+  return sh.id;
+}
+function shelfLabel(id) {
+  if (id.startsWith('preset:')) return (SHELF_PRESETS.find((x) => x.id === id.slice(7))?.names[0] || '') + '（新しいタブ）';
+  if (id.startsWith('label:')) return id.slice(6) + '（新しいタブ）';
+  return state.shelves.find((x) => x.id === id)?.name || '';
+}
+// select に仮の id の選択肢が無ければ足してから選ぶ
+function selectShelf(select, id) {
+  if (![...select.options].some((o) => o.value === id)) select.insertAdjacentHTML('beforeend', `<option value="${esc(id)}">${esc(shelfLabel(id))}</option>`);
+  select.value = id;
 }
 
 /* ---------------- タイトル・巻数 ---------------- */
@@ -338,7 +399,7 @@ $('#title-search-btn').addEventListener('click', async () => {
       f.publisher.value = x.publisher;
       f.label.value = x.label;
       f.isbn.value = x.isbn;
-      if (!editingId) f.shelf.value = r.shelf || classify(x);
+      if (!editingId) selectShelf(f.shelf, r.shelf || classify(x));
       box.innerHTML = '';
     };
   } catch (err) {
@@ -401,7 +462,9 @@ function findSame(series, volume) {
 /* ---------------- 追加確認ダイアログ ---------------- */
 
 function shelfOptions(selected) {
-  return state.shelves.map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+  const opts = state.shelves.map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`);
+  if (selected && !state.shelves.some((s) => s.id === selected)) opts.push(`<option value="${esc(selected)}" selected>${esc(shelfLabel(selected))}</option>`);
+  return opts.join('');
 }
 
 let pendingCandidates = [];
@@ -506,7 +569,7 @@ function makeBook(c) {
     publisher: norm(c.publisher),
     label: norm(c.label),
     cover: c.cover || '',
-    shelf: c.shelf || classify(c),
+    shelf: ensureShelf(c.shelf || classify(c)),
     read: !!c.read,
     memo: c.memo || '',
     addedAt: new Date().toISOString(),
@@ -894,7 +957,7 @@ $('#edit-form').isbn.addEventListener('change', async (e) => {
   if (!f.author.value) f.author.value = b.author;
   if (!f.publisher.value) f.publisher.value = b.publisher;
   if (!f.label.value) f.label.value = b.label;
-  if (!editingId) f.shelf.value = b.shelf;
+  if (!editingId) selectShelf(f.shelf, b.shelf);
 });
 
 $('#btn-manual').addEventListener('click', () => openEdit(null));
@@ -925,7 +988,9 @@ function render() {
   // タブ
   const counts = {};
   for (const b of state.books) counts[b.shelf] = (counts[b.shelf] || 0) + 1;
-  const tabs = [{ id: ALL, name: 'すべて', n: state.books.length }, ...state.shelves.map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0 }))];
+  // 本が入っているタブだけ表示（空のタブは設定画面にだけ出る）
+  const tabs = [{ id: ALL, name: 'すべて', n: state.books.length },
+    ...state.shelves.filter((s) => counts[s.id] || s.id === currentTab).map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0 }))];
   if (currentTab !== ALL && !state.shelves.some((s) => s.id === currentTab)) currentTab = ALL;
   $('#tabs').innerHTML = tabs.map((t) =>
     `<button class="tab${t.id === currentTab ? ' active' : ''}" role="tab" data-tab="${esc(t.id)}">${esc(t.name)}<span class="n">${t.n}</span></button>`).join('');
@@ -1570,7 +1635,12 @@ function runMigrations() {
     }
     // 「その他」に入っているシリウスコミックスの本を移す
     const fb = fallbackShelf().id;
-    for (const b of state.books) if (b.shelf === fb && classify(b) === 'sirius') b.shelf = 'sirius';
+    for (const b of state.books) if (b.shelf === fb && b.label && /シリウス/.test(b.label)) b.shelf = 'sirius';
+  });
+  // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）
+  once('remove-empty-shelves', () => {
+    const used = new Set(state.books.map((b) => b.shelf));
+    state.shelves = state.shelves.filter((sh) => sh.fallback || used.has(sh.id));
   });
   save();
 }
