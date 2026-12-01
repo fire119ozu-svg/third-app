@@ -1258,6 +1258,7 @@ function render() {
   }).join('');
 
   $('#list').innerHTML = `<table class="books"><thead><tr><th>タイトル</th><th>所持巻</th><th class="t-count">冊数</th></tr></thead><tbody>${rows}</tbody></table>`;
+  fitAllSynopses();
 }
 
 $('#kinds').addEventListener('click', (e) => {
@@ -1280,7 +1281,13 @@ $('#list').addEventListener('click', (e) => {
   const chip = e.target.closest('.vol-chip');
   if (chip) { openEdit(chip.dataset.id); return; }
   const act = e.target.closest('[data-act]');
-  if (act?.dataset.act === 'syn-more') { const box = act.closest('.synopsis'); box.classList.toggle('open'); act.textContent = box.classList.contains('open') ? '閉じる' : '続きを表示'; return; }
+  if (act?.dataset.act === 'syn-more') {
+    const head = act.closest('.series-head');
+    const k = act.closest('tr.detail').dataset.key;
+    synOpen.has(k) ? synOpen.delete(k) : synOpen.add(k);
+    fitSynopsis(head, k);
+    return;
+  }
   if (act?.dataset.act === 'meta-retry') {
     const key = act.closest('tr.detail').dataset.key;
     const books = state.books.filter((b) => seriesKey(b) === key);
@@ -1365,7 +1372,8 @@ function seriesHeadHtml(g) {
   const w = m.wiki;
   const syn = w
     ? `<div class="synopsis"><p class="syn-text">${esc(String(w.text).split('\n')[0])}</p>
-        <p class="syn-src">出典: <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia「${esc(w.title)}」</a></p></div>`
+        <p class="syn-src"><button type="button" class="linkish syn-more" data-act="syn-more" hidden>続きを表示</button>
+        出典: <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia「${esc(w.title)}」</a></p></div>`
     : '<div class="synopsis"><p class="muted small">Wikipedia にあらすじが見つかりませんでした。</p></div>';
   return `<div class="series-head">${img}${syn}</div>
     <p class="meta-retry"><button type="button" class="linkish" data-act="meta-retry">表紙・あらすじを取り直す</button></p>`;
@@ -1485,6 +1493,29 @@ function htmlToParagraphs(html) {
   return '';
 }
 
+// あらすじが長いときは表紙の高さまで表示し、残りは「続きを表示」で開く
+const synOpen = new Set();
+function fitSynopsis(head, key) {
+  const cover = head?.querySelector('.cover');
+  const text = head?.querySelector('.syn-text');
+  const btn = head?.querySelector('.syn-more');
+  if (!cover || !text || !btn) return;
+  const open = synOpen.has(key);
+  text.style.maxHeight = '';
+  const src = head.querySelector('.syn-src');
+  const lh = parseFloat(getComputedStyle(text).lineHeight) || 22;
+  const avail = Math.max(lh * 3, Math.floor((cover.offsetHeight - (src ? src.offsetHeight + 6 : 24)) / lh) * lh); // 行の途中で切らない
+  const overflow = text.scrollHeight > avail + 4;
+  btn.hidden = !overflow;
+  btn.textContent = open ? '閉じる' : '続きを表示';
+  text.classList.toggle('clamped', overflow && !open);
+  text.style.maxHeight = overflow && !open ? `${avail}px` : '';
+}
+function fitAllSynopses() {
+  document.querySelectorAll('tr.detail').forEach((tr) => fitSynopsis(tr.querySelector('.series-head'), tr.dataset.key));
+}
+window.addEventListener('resize', fitAllSynopses);
+
 // 表紙が読めなければ次の候補へ（img の error はバブリングしないので capture で拾う）
 $('#list').addEventListener('error', (e) => {
   const img = e.target;
@@ -1495,7 +1526,8 @@ $('#list').addEventListener('error', (e) => {
 // 国会図書館のサムネイルは画像が無いとき 1px の画像を返すことがあるので、小さすぎる画像も次の候補へ
 $('#list').addEventListener('load', (e) => {
   const img = e.target;
-  if (img instanceof HTMLImageElement && img.classList.contains('cover') && img.naturalWidth < 20) img.dispatchEvent(new Event('error'));
+  if (img instanceof HTMLImageElement && img.classList.contains('cover') && img.naturalWidth < 20) { img.dispatchEvent(new Event('error')); return; }
+  if (img instanceof HTMLImageElement && img.classList.contains('cover')) fitAllSynopses();
 }, true);
 
 /* ---------------- 既刊（最新巻）の確認 ---------------- */

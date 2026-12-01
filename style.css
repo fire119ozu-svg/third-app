@@ -214,3 +214,6 @@ html, body { max-width: 100%; overflow-x: clip; }
 .linkish { border: 0; background: none; padding: 0; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
 .meta-retry { margin: -4px 0 8px; text-align: right; }
 .meta-retry .linkish { font-size: 11px; color: var(--muted); font-weight: 400; }
+.syn-text { overflow: hidden; }
+.syn-text.clamped { -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.syn-more { margin-right: 4px; }
