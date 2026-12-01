@@ -21,6 +21,8 @@ body {
   padding-bottom: calc(96px + env(safe-area-inset-bottom));
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* iPhone は 16px 未満の入力欄に触れると画面を拡大したままになるため、入力欄は必ず 16px 以上 */
+input, select, textarea { font-size: 16px !important; }
 
 .top {
   position: sticky; top: 0; z-index: 5;
@@ -61,7 +63,7 @@ main { padding: 12px 16px; }
 .t-latest.ok { color: var(--ok); }
 .latest-note { margin: 8px 0 0; }
 
-table.books { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 4px rgba(120, 20, 35, .08); }
+table.books { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--surface); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 4px rgba(120, 20, 35, .08); }
 table.books th {
   text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
   padding: 8px 10px; border-bottom: 1px solid var(--line);
@@ -192,3 +194,8 @@ dialog.live video { width: 100%; height: 100%; object-fit: cover; display: block
 }
 .kind .n { font-size: 12px; opacity: .75; margin-left: 4px; font-weight: 400; }
 .kind.active { background: #fff; color: var(--accent); }
+table.books th:nth-child(1) { width: auto; }
+table.books th:nth-child(2) { width: 34%; }
+table.books th:nth-child(3) { width: 52px; }
+.t-title { overflow-wrap: anywhere; }
+html, body { max-width: 100%; overflow-x: clip; }

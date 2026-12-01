@@ -175,20 +175,50 @@ function selectShelf(select, id) {
 
 /* ---------------- タイトル・巻数 ---------------- */
 
+// 漢数字（四十一 など）を数字に
+function kanjiNum(k) {
+  const d = { 〇: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  let total = 0, cur = 0;
+  for (const ch of k) {
+    if (ch in d) cur = cur * 10 + d[ch];
+    else if (ch === '十') { total += (cur || 1) * 10; cur = 0; }
+    else if (ch === '百') { total += (cur || 1) * 100; cur = 0; }
+  }
+  return total + cur;
+}
+const KANJI_DIGITS = '〇一二三四五六七八九十百';
+const VOL_MARK = '(?:巻ノ|巻の|巻之|第|vol\\.?|#)';
+// 作品名の末尾に残った「.」「巻ノ」などを落とす
+function cleanSeriesName(t) {
+  return norm(t).replace(new RegExp(`[\\s.．。・,、:：]*${VOL_MARK}?[\\s.．。・,、:：]*$`, 'i'), '').trim();
+}
+// 「Naruto. 巻ノ41 (自来也の選択!!)」「ONE PIECE 107」「鬼滅の刃 第23巻」などを 作品名 と 巻数 に分ける
 function splitVolume(title, volumeHint) {
-  let t = norm(title).replace(/\s+/g, ' ');
-  let vol = norm(volumeHint).match(/\d+/)?.[0] || '';
+  const toArabic = (x) => norm(x).replace(new RegExp(`(巻ノ|巻の|巻之|第)\\s*([${KANJI_DIGITS}]+)`, 'g'), (_, mk, k) => mk + kanjiNum(k));
+  let t = toArabic(title).replace(/\s+/g, ' ');
+  let vol = toArabic(volumeHint).match(/\d+/)?.[0] || '';
   // 末尾の (ジャンプコミックス) のようなレーベル表記を除去
   t = t.replace(/\s*[(（][^()（）]*(コミックス|COMICS|文庫|ノベルス)[^()（）]*[)）]\s*$/i, '');
-  const m = t.match(/^(.*?)[\s・]*(?:第\s*)?[(（]?\s*(\d{1,4})\s*[)）]?\s*巻?$/);
-  if (m && m[1].trim()) {
-    if (!vol) vol = m[2];
-    if (m[2] === vol) t = m[1].trim();
+  const sub = '(?:\\s*[(（「『〈【―\\-‐:：].*)?';
+  const patterns = [
+    // 「巻ノ41」「第23巻」「Vol.3」のように印が付いた巻数（後ろにサブタイトルがあってもよい）
+    new RegExp(`^(.*?)[\\s.．・,、]*${VOL_MARK}\\s*(\\d{1,4})\\s*巻?(?:[\\s(（「『〈【―\\-‐:：].*)?$`, 'i'),
+    // 「ONE PIECE 107」「BLEACH 74 (サブタイトル)」のように末尾の数字
+    new RegExp(`^(.*?)[\\s・]*[(（]?\\s*(\\d{1,4})\\s*[)）]?\\s*巻?${sub}$`),
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (!m || !cleanSeriesName(m[1])) continue;
+    const v = String(parseInt(m[2], 10));
+    if (!vol) vol = v;
+    if (String(parseInt(vol, 10)) === v) { t = cleanSeriesName(m[1]); break; }
   }
   return { series: t, volume: vol ? String(parseInt(vol, 10)) : '' };
 }
 
 function cleanAuthor(a) {
+  // 国会図書館の「姓, 名」形式（岸本, 斉史）は1人の名前としてつなげる
+  a = norm(a).replace(/^([^\s,、，]{1,3})\s*[,、，]\s*([^\s,、，]{1,3})(\s*[,、，]\s*\d{4}-?(\d{4})?)?$/, '$1$2');
   return norm(a)
     .split(/\s*[,、，;；]\s*|\s+[/／]\s+/)
     .map((x) => x
@@ -1708,6 +1738,22 @@ function runMigrations() {
   });
   // 種類（マンガ / ライトノベル）をレーベルから判定して付ける
   once('add-kind', () => { for (const b of state.books) if (!b.kind) b.kind = kindOf(b); });
+  // 「Naruto. 巻ノ41 (サブタイトル)」のように分け損ねていた作品名・巻数を直す
+  once('resplit-titles', () => {
+    for (const b of state.books) {
+      const broken = b.series === b.title || new RegExp(`${VOL_MARK}\s*$`, 'i').test(b.series) || /[.．]\s*$/.test(b.series);
+      if (!broken) continue;
+      const r = splitVolume(b.title || b.series, b.volume);
+      if (!r.volume || !nameKey(r.series)) continue;
+      if (hasVol(b) && volKey(b.volume) !== volKey(r.volume)) continue;
+      const alias = state.aliases[nameKey(r.series)];
+      b.series = alias || r.series;
+      b.volume = r.volume;
+    }
+    for (const b of state.books) {
+      if (/^[^\s、]{1,3}、[^\s、]{1,3}$/.test(b.author || '')) b.author = b.author.replace('、', '');
+    }
+  });
   // 「タブなし」を「その他」に戻す
   once('other-tab-back', () => { const fb = fallbackShelf(); if (fb) fb.name = NO_TAB_NAME; });
   // 本の入っていないタブを片付ける（必要になったら写真で追加したときに自動で作られる）
