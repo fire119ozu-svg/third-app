@@ -17,6 +17,7 @@ const SHELF_PRESETS = [
   { id: 'blade', names: ['ブレイドコミック', 'ブレイドコミックス', 'ブレイド'], keywords: ['ブレイドコミックス', 'BLADE COMICS', 'ブレイド'] },
   { id: 'gfantasy', names: ['Gファンタジー'], keywords: ['Gファンタジーコミックス', 'Gファンタジー'] },
   { id: 'dragonage', names: ['ドラゴンコミックAGE', 'ドラゴンコミックスエイジ', 'ドラゴンエイジ'], keywords: ['ドラゴンコミックスエイジ', 'ドラゴンコミックス', 'ドラゴンエイジ', 'DRAGON COMICS AGE'] },
+  { id: 'sirius', names: ['シリウス', 'シリウスコミックス', '月刊少年シリウス'], keywords: ['講談社コミックス シリウス', '講談社コミックスシリウス', 'シリウスコミックス', 'SIRIUS COMICS', '少年シリウス', 'シリウス', 'SKC'] },
   { id: 'yj', names: ['ヤンジャン', 'ヤングジャンプ'], keywords: ['ヤングジャンプ', 'ヤンジャン'] },
 ];
 const DEFAULT_SHELVES = [
@@ -1305,6 +1306,25 @@ $('#import-xlsx').addEventListener('change', async (e) => {
 });
 
 /* ---------------- 起動 ---------------- */
+
+// 既存データへの一度きりの変更（タブの追加など）
+function runMigrations() {
+  state.migrations = Array.isArray(state.migrations) ? state.migrations : [];
+  const once = (id, fn) => { if (!state.migrations.includes(id)) { fn(); state.migrations.push(id); } };
+  once('add-sirius-shelf', () => {
+    if (!state.shelves.some((sh) => sh.id === 'sirius' || nameKey(sh.name).includes(nameKey('シリウス')))) {
+      const p = SHELF_PRESETS.find((x) => x.id === 'sirius');
+      const shelf = { id: p.id, name: p.names[0], keywords: [...p.keywords] };
+      const idx = state.shelves.findIndex((sh) => sh.fallback);
+      idx >= 0 ? state.shelves.splice(idx, 0, shelf) : state.shelves.push(shelf);
+    }
+    // 「その他」に入っているシリウスコミックスの本を移す
+    const fb = fallbackShelf().id;
+    for (const b of state.books) if (b.shelf === fb && classify(b) === 'sirius') b.shelf = 'sirius';
+  });
+  save();
+}
+runMigrations();
 
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
