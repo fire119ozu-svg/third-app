@@ -977,6 +977,7 @@ function render() {
         <div class="series-ops">
           <button class="btn small-btn" data-sop="add">＋巻を追加</button>
           <button class="btn small-btn" data-sop="complete">${done ? '完結を解除' : '完結にする'}</button>
+          <button class="btn small-btn" data-sop="move">タブを移動</button>
           <button class="btn small-btn" data-sop="rename">作品名を変更</button>
         </div></td></tr>`;
     }
@@ -1016,6 +1017,10 @@ function seriesOp(op, key) {
   if (op === 'complete') {
     if (state.complete[k]) delete state.complete[k]; else state.complete[k] = true;
   }
+  if (op === 'move') {
+    openMoveDialog(books, key);
+    return;
+  }
   if (op === 'rename') {
     const nn = norm(prompt('新しい作品名', name) || '');
     if (!nn || nn === name) return;
@@ -1029,6 +1034,33 @@ function seriesOp(op, key) {
   save();
   render();
 }
+// 作品（全巻）をまとめて別のタブへ移す
+let moving = null;
+function openMoveDialog(books, key) {
+  moving = { books, key };
+  const cur = books[0].shelf;
+  $('#move-title').textContent = `「${books[0].series}」（${books.length}冊）の移動先`;
+  $('#move-list').innerHTML = state.shelves.map((sh) =>
+    `<button type="button" class="move-opt${sh.id === cur ? ' current' : ''}" data-shelf="${esc(sh.id)}" ${sh.id === cur ? 'disabled' : ''}>
+      ${esc(sh.name)}${sh.id === cur ? '<span>（今のタブ）</span>' : ''}</button>`).join('');
+  $('#dlg-move').showModal();
+}
+$('#move-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-shelf]');
+  if (!btn || !moving) return;
+  const to = btn.dataset.shelf;
+  moving.books.forEach((b) => { b.shelf = to; });
+  openSeries.delete(moving.key);
+  openSeries.add(nameKey(moving.books[0].series) + '|' + to);
+  const name = state.shelves.find((sh) => sh.id === to)?.name || '';
+  const n = moving.books.length;
+  moving = null;
+  $('#dlg-move').close();
+  save();
+  render();
+  toast(`${n}冊を「${name}」に移動しました`);
+});
+
 $('#search').addEventListener('input', (e) => { query = e.target.value; render(); });
 
 /* ---------------- 設定（タブ編集・バックアップ） ---------------- */
