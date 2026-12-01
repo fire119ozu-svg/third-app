@@ -226,6 +226,9 @@ function splitVolume(title, volumeHint) {
   const toArabic = (x) => norm(x).replace(new RegExp(`(巻ノ|巻の|巻之|第)\\s*([${KANJI_DIGITS}]+)`, 'g'), (_, mk, k) => mk + kanjiNum(k));
   let t = stripParallelTitle(toArabic(title).replace(/\s+/g, ' '));
   let vol = toArabic(volumeHint).match(/\d+(?:\.\d+)?/)?.[0] || '';
+  // 「作品名 番外編 ～サブタイトル～」→ 作品名の番外編（巻数なし）
+  const ex = t.match(/^(.+?)[\s.．・:：]*(番外編|外伝|短編集|EX)(?:[\s.．・:：~〜～(（「『【\-―].*)?$/i);
+  if (ex && cleanSeriesName(ex[1]) && !/\d\s*$/.test(ex[1])) return { series: cleanSeriesName(ex[1]), volume: '', extra: true };
   // 末尾の (ジャンプコミックス) のようなレーベル表記を除去
   t = t.replace(/\s*[(（][^()（）]*(コミックス|COMICS|文庫|ノベルス)[^()（）]*[)）]\s*$/i, '');
   const sub = '(?:\\s*[(（「『〈【―\\-‐:：].*)?';
@@ -1101,6 +1104,19 @@ function compressVolumes(nums) {
   }
   return out.join(', ');
 }
+// 13.5 のような小数の巻も順番どおりに並べる（1–13, 13.5, 14–23）
+function compressMixed(vals) {
+  const sorted = [...new Set(vals)].sort((a, b) => a - b);
+  const out = [];
+  let run = [];
+  const flush = () => { if (run.length) out.push(compressVolumes(run)); run = []; };
+  for (const v of sorted) {
+    if (Number.isInteger(v) && (!run.length || v === run[run.length - 1] + 1)) run.push(v);
+    else if (Number.isInteger(v)) { flush(); run.push(v); } else { flush(); out.push(String(v)); }
+  }
+  flush();
+  return out.join(', ');
+}
 function missingVolumes(nums) {
   const miss = [];
   for (let k = 1; k < (nums[nums.length - 1] || 0); k++) if (!nums.includes(k)) miss.push(k);
@@ -1170,13 +1186,13 @@ function render() {
   }
 
   const rows = list.map((g) => {
-    g.books.sort((a, b) => (hasVol(a) ? parseFloat(a.volume) : -1) - (hasVol(b) ? parseFloat(b.volume) : -1));
+    g.books.sort((a, b) => (hasVol(a) ? parseFloat(a.volume) : 1e9) - (hasVol(b) ? parseFloat(b.volume) : 1e9)); // 番外編は最後
     const nums = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger))].sort((a, b) => a - b);
     const decimals = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter((v) => !Number.isInteger(v)))].sort((a, b) => a - b);
     const noVol = g.books.filter((b) => !hasVol(b)).length;
     const done = !!state.complete[nameKey(g.series)];
     const { latest, newer } = g.info;
-    const volText = [nums.length || decimals.length ? [nums.length ? compressVolumes(nums) : '', ...decimals].filter(Boolean).join(', ') + '巻' : '', noVol ? (nums.length ? `＋巻数なし${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
+    const volText = [nums.length || decimals.length ? compressMixed([...nums, ...decimals]) + '巻' : '', noVol ? (nums.length || decimals.length ? `＋番外編${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
     const miss = missingVolumes(nums);
     const open = openSeries.has(g.key);
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
@@ -1189,7 +1205,7 @@ function render() {
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
       html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3">${seriesHeadHtml(g)}<div class="vol-chips">${g.books.map((b) =>
-        `<button class="vol-chip${b.read ? ' read' : ''}" data-id="${esc(b.id)}">${hasVol(b) ? esc(b.volume) + '巻' : '編集'}</button>`).join('')}</div>
+        `<button class="vol-chip${b.read ? ' read' : ''}" data-id="${esc(b.id)}">${hasVol(b) ? esc(b.volume) + '巻' : (g.books.some(hasVol) ? '番外編' : '編集')}</button>`).join('')}</div>
         <div class="series-ops">
           <button class="btn small-btn" data-sop="add">＋巻を追加</button>
           <button class="btn small-btn" data-sop="complete">${done ? '完結を解除' : '完結にする'}</button>
@@ -1271,7 +1287,7 @@ function seriesOp(op, key) {
   if (op === 'latest-manual') {
     const l = state.latest[k];
     const cur = l ? `${l.volume}${l.extras ? '+' + l.extras : ''}` : '';
-    const v = prompt(`「${name}」の既刊（最新巻の番号）を入力してください。\n番外編がある場合は「23+1」のように、番外編の冊数を + の後ろに入れます。\n空にすると消去します。`, cur);
+    const v = prompt(`「${name}」の既刊（最新巻の番号）を入力してください。\n巻数の無い番外編がある場合は「23+1」のように、番外編の冊数を + の後ろに入れます（13.5巻のような巻は番外編に含めません）。\n空にすると消去します。`, cur);
     if (v === null) return;
     const m = norm(v).match(/^(\d+)\s*(?:[+＋]\s*(\d+))?/);
     const n = m ? parseInt(m[1], 10) : 0;
@@ -1457,7 +1473,7 @@ function seriesInfo(g) {
   const newer = [];
   if (latest && latest.volume > maxOwned) for (let v = maxOwned + 1; v <= latest.volume; v++) newer.push(v);
   // 番外編（13.5巻のような小数の巻）: 発売数と所持数
-  const extrasOwned = g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter((v) => !Number.isInteger(v)).length;
+  const extrasOwned = g.books.filter((b) => !hasVol(b)).length; // 番外編 = 巻数の無い本
   const extrasMissing = latest?.extras ? Math.max(0, latest.extras - extrasOwned) : 0;
   return { latest, newer, maxOwned, extrasMissing, hasNew: newer.length > 0 || extrasMissing > 0 };
 }
@@ -1468,10 +1484,11 @@ async function fetchLatestVolume(series) {
   let best = 0, source = '';
   const extras = new Set();
   const take = (title, volumeHint, src) => {
-    const { series: sr, volume } = splitVolume(title, volumeHint);
+    const { series: sr, volume, extra } = splitVolume(title, volumeHint);
+    if (nameKey(sr) !== key) return;
+    if (extra) { extras.add(nameKey(title)); return; } // 巻数の無い番外編
     const v = parseFloat(volume);
-    if (nameKey(sr) !== key || !(v > 0 && v < 400)) return;
-    if (!Number.isInteger(v)) { extras.add(v); return; }
+    if (!(v > 0 && v < 400) || !Number.isInteger(v)) return;
     if (v > best) { best = v; source = src; }
   };
   const jobs = [
@@ -1502,7 +1519,7 @@ async function aiLatestVolume(series, hint, kind = 'manga') {
     properties: {
       found: { type: 'boolean' },
       latest_volume: { type: 'integer', description: '日本で発売済みの単行本の最新巻の番号。分からなければ 0' },
-      extra_volumes: { type: 'integer', description: '「8.5巻」「13.5巻」のような番外編・設定資料集など、巻番号の間に出ている本の冊数。無ければ 0' },
+      extra_volumes: { type: 'integer', description: '巻番号の付いていない番外編・外伝の冊数（「13.5巻」のように番号の付いた巻は含めない）。無ければ 0' },
     },
     required: ['found', 'latest_volume', 'extra_volumes'],
     additionalProperties: false,
