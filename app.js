@@ -250,7 +250,8 @@ function splitVolume(title, volumeHint) {
 
 function cleanAuthor(a) {
   // 国会図書館の「姓, 名」形式（岸本, 斉史）は1人の名前としてつなげる
-  a = norm(a).replace(/^([^\s,、，]{1,3})\s*[,、，]\s*([^\s,、，]{1,3})(\s*[,、，]\s*\d{4}-?(\d{4})?)?$/, '$1$2');
+  a = norm(a).replace(/\s*[,、，]\s*(\d{4})?\s*-\s*(\d{4})?\s*$/, ''); // 末尾の「, 1961-」「, -」（生没年）
+  a = a.replace(/^([^\s,、，]{1,3})\s*[,、，]\s*([^\s,、，]{1,3})$/, '$1$2');
   return norm(a)
     .split(/\s*[,、，;；]\s*|\s+[/／]\s+/)
     .map((x) => x
@@ -406,9 +407,13 @@ async function fromGoogle(isbn) {
 }
 
 async function fromNDL(isbn) {
-  const xml = await fetchText(`https://ndlsearch.ndl.go.jp/api/opensearch?isbn=${isbn}`);
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
-  const item = doc.getElementsByTagName('item')[0];
+  let item = null;
+  // 古い本は ISBN-10 でしか登録されていないことがあるので、見つからなければ10桁でも探す
+  for (const q of [isbn, isbn13to10(isbn)].filter(Boolean)) {
+    const xml = await fetchText(`https://ndlsearch.ndl.go.jp/api/opensearch?isbn=${q}`);
+    item = new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('item')[0];
+    if (item) break;
+  }
   if (!item) return null;
   const tag = (name) => item.getElementsByTagName(name)[0]?.textContent || '';
   return {
@@ -494,22 +499,31 @@ const lookupCache = new Map();
 async function lookup(isbn) {
   if (lookupCache.has(isbn)) return lookupCache.get(isbn);
   let info = null;
+  const titles = []; // 各情報源のタイトル（巻数が取れなかったときに別の情報源のタイトルから探す）
   for (const fn of [fromOpenBD, fromNDL, fromGoogle]) {
     try {
       const r = await fn(isbn);
       if (r && r.title) {
-        if (!info) info = r;
+        titles.push(r);
+        if (!info) info = { ...r };
         else {
           // 足りない項目だけ補完
           for (const k of Object.keys(r)) if (!info[k] && r[k]) info[k] = r[k];
         }
-        if (info.label && info.author && info.publisher) break;
+        if (info.label && info.author && info.publisher && splitVolume(info.title, info.volumeHint).volume) break;
       }
     } catch (e) { /* 次の情報源へ */ }
   }
   const book = { isbn, title: '', series: '', volume: '', author: '', publisher: '', label: '', cover: '', found: !!info };
   if (info) {
-    const { series, volume } = splitVolume(info.title, info.volumeHint);
+    let { series, volume, extra } = splitVolume(info.title, info.volumeHint);
+    if (!volume && !extra) {
+      // 例: 国会図書館「遊・戯・王 王国に嵐吹く!!」（巻数なし）→ Google Books「遊☆戯☆王 12」から巻数を取る
+      for (const r of titles) {
+        const sp = splitVolume(r.title, r.volumeHint);
+        if (sp.volume) { volume = sp.volume; if (nameKey(series).startsWith(nameKey(sp.series))) series = sp.series; break; }
+      }
+    }
     Object.assign(book, {
       title: norm(info.title), series, volume,
       author: cleanAuthor(info.author), publisher: norm(info.publisher), label: norm(info.label), cover: info.cover || '',
@@ -535,6 +549,13 @@ function resolveSeries(fetched) {
   const target = alias ? nameKey(alias) : k;
   const hit = state.books.find((b) => nameKey(b.series) === target);
   if (hit) return { series: hit.series, shelf: hit.shelf };
+  // 「遊・戯・王 王国に嵐吹く!!」のように、既にある作品名の後ろにサブタイトルが付いたもの → その作品（いちばん長く一致する作品名）
+  let best = null;
+  for (const b of state.books) {
+    const bk = nameKey(b.series);
+    if (bk.length >= 2 && target.startsWith(bk) && target.length > bk.length && (!best || bk.length > nameKey(best.series).length)) best = b;
+  }
+  if (best) return { series: best.series, shelf: best.shelf };
   return { series: alias || fetched, shelf: null };
 }
 function findSame(series, volume) {
@@ -568,15 +589,31 @@ async function openConfirm(items, statusText) {
     const label = typeof item === 'string' ? item : `${item.series} ${item.volume || ''}`;
     row.innerHTML = `<div class="noimg"></div><div class="muted small">${esc(label)} を検索中…</div>`;
     $('#confirm-list').appendChild(row);
-    const b = typeof item === 'string' ? await lookup(item) : await enrichReadBook(item);
-    const r = resolveSeries(b.series);
-    const c = { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
+    const c = typeof item === 'string' ? await candidateFromIsbn(item) : await candidateFromRead(item);
     c.dup = (!!c.isbn && state.books.some((x) => x.isbn === c.isbn)) || !!findSame(c.series, c.volume);
     c.include = !c.dup && c.confident !== false;
     pendingCandidates.push(c);
     renderCandidate(row, c);
   }
   $('#confirm-ok').disabled = false;
+}
+
+// ISBN から追加候補を作る（作品名を既存の作品に合わせ、巻数が無ければタイトル検索で同じ ISBN の巻数を探す）
+async function candidateFromIsbn(isbn) {
+  const b = await lookup(isbn);
+  const r = resolveSeries(b.series);
+  const c = { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
+  if (b.found && !c.volume) {
+    const hits = await searchByTitle(c.series).catch(() => []);
+    const h = hits.find((x) => normalizeIsbn(x.isbn || '') === isbn && x.volume);
+    if (h) c.volume = h.volume;
+  }
+  return c;
+}
+async function candidateFromRead(item) {
+  const b = await enrichReadBook(item);
+  const r = resolveSeries(b.series);
+  return { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
 }
 
 // AI が読み取った本に、ISBN・著者などを書誌検索で補う（見つからなくても読み取り結果のまま使う）
@@ -1429,7 +1466,7 @@ async function fetchWikiSynopsis(series, kind) {
 }
 // あらすじ節の HTML から、最初の「物語の本文」のまとまりを取り出す
 // （「以下に示すあらすじは…」「詳細は別項」のような編集上の注記は飛ばす。段落 p のほか、箇条書きの dd / li も対象）
-const EDITORIAL = /以下に示す|以下は|別項|ここでは省|簡便な|抜粋|詳細は|を参照|ネタバレ|について(は|も).*(記述|まとめ)|本節|この節/;
+const EDITORIAL = /以下に示す|以下は|別項|ここでは省|簡便な|抜粋|詳細は|を参照|ネタバレ|について(は|も).*(記述|まとめ)|本節|この節|作者は|作者によ|章としている|に分けられ|に大別|構成されて/;
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint, .reference, #toc, .toc, .mw-toc, .toclimit-2, .toclimit-3, .navbox, .gallery').forEach((e) => e.remove());
@@ -2014,6 +2051,11 @@ function runMigrations() {
   // あらすじの取り出し方を変えたので取り直す（表紙はそのまま）
   once('refetch-synopsis-3', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
   once('refetch-synopsis-4', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
+  once('refetch-synopsis-5', () => { for (const k of Object.keys(state.meta)) delete state.meta[k]; });
+  // 「高橋、和希、-」のような著者名を直す
+  once('fix-author-years', () => {
+    for (const b of state.books) if (b.author) b.author = cleanAuthor(b.author.replace(/、/g, ', '));
+  });
   // 「= 英語の題名」付きの作品名をまとめ、出版社名で誤って振り分けた本を直す
   once('fix-parallel-and-publisher-shelf', () => {
     for (const b of state.books) {
@@ -2053,7 +2095,35 @@ function runMigrations() {
 }
 runMigrations();
 
+// 書誌情報が見つからなかった本（作品名が「ISBN …」）や、巻数が取れず別作品になった本を、起動時にもう一度調べ直す
+async function repairBooks() {
+  const today = new Date().toISOString().slice(0, 10);
+  const keys = new Set(state.books.filter(hasVol).map((b) => nameKey(b.series)));
+  const targets = state.books.filter((b) => {
+    if (!normalizeIsbn(b.isbn || '') || b.repairTried === today) return false;
+    if (/^ISBN\s/.test(b.series)) return true;
+    const k = nameKey(b.series);
+    return !hasVol(b) && [...keys].some((x) => x.length >= 2 && k.startsWith(x) && k.length > x.length);
+  }).slice(0, 20);
+  let fixed = 0;
+  for (const b of targets) {
+    b.repairTried = today;
+    try {
+      lookupCache.delete(b.isbn);
+      const c = await candidateFromIsbn(normalizeIsbn(b.isbn));
+      if (!c.found || !c.series) continue;
+      Object.assign(b, { series: c.series, volume: c.volume || b.volume, title: c.title || b.title,
+        author: b.author || c.author, publisher: b.publisher || c.publisher, label: b.label || c.label });
+      joinSeries(b);
+      fixed++;
+    } catch (e) { /* 次回また試す */ }
+  }
+  save();
+  if (fixed) { removeEmptyShelves(); save(); render(); toast(`${fixed}冊の作品名・巻数を調べ直して直しました`); }
+}
+
 render();
+setTimeout(() => repairBooks().catch(() => {}), 1500);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
