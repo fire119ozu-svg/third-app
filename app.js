@@ -7,12 +7,20 @@
 const STORE_KEY = 'hondana.v1';
 const ALL = '__all__';
 
+// タブ名ごとの振り分けキーワード（レーベル名など）
+const SHELF_PRESETS = [
+  { id: 'jump', names: ['ジャンプ', '少年ジャンプ'], keywords: ['ジャンプコミックス', 'ジャンプ・コミックス', 'JUMP COMICS', '少年ジャンプ', 'ジャンプ'] },
+  { id: 'sunday', names: ['サンデー', '少年サンデー'], keywords: ['少年サンデーコミックス', '少年サンデー', 'サンデー'] },
+  { id: 'magazine', names: ['マガジン', '少年マガジン'], keywords: ['講談社コミックス', '少年マガジン', 'マガジン'] },
+  { id: 'gangan', names: ['ガンガン', '少年ガンガン'], keywords: ['ガンガンコミックス', '少年ガンガン', 'ガンガン'] },
+  { id: 'champion', names: ['チャンピオン', '少年チャンピオン'], keywords: ['少年チャンピオン', 'チャンピオン'] },
+  { id: 'blade', names: ['ブレイドコミック', 'ブレイドコミックス', 'ブレイド'], keywords: ['ブレイドコミックス', 'BLADE COMICS', 'ブレイド'] },
+  { id: 'gfantasy', names: ['Gファンタジー'], keywords: ['Gファンタジーコミックス', 'Gファンタジー'] },
+  { id: 'dragonage', names: ['ドラゴンコミックAGE', 'ドラゴンコミックスエイジ', 'ドラゴンエイジ'], keywords: ['ドラゴンコミックスエイジ', 'ドラゴンコミックス', 'ドラゴンエイジ', 'DRAGON COMICS AGE'] },
+  { id: 'yj', names: ['ヤンジャン', 'ヤングジャンプ'], keywords: ['ヤングジャンプ', 'ヤンジャン'] },
+];
 const DEFAULT_SHELVES = [
-  { id: 'jump', name: 'ジャンプ', keywords: ['ジャンプコミックス', 'ジャンプ・コミックス', 'JUMP COMICS', '少年ジャンプ', 'ジャンプ'] },
-  { id: 'magazine', name: 'マガジン', keywords: ['講談社コミックス', '少年マガジン', 'マガジン'] },
-  { id: 'sunday', name: 'サンデー', keywords: ['少年サンデー', 'サンデー'] },
-  { id: 'champion', name: 'チャンピオン', keywords: ['少年チャンピオン', 'チャンピオン'] },
-  { id: 'yj', name: 'ヤンジャン', keywords: ['ヤングジャンプ', 'ヤンジャン'] },
+  ...SHELF_PRESETS.filter((p) => p.id !== 'yj').map((p) => ({ id: p.id, name: p.names[0], keywords: [...p.keywords] })),
   { id: 'other', name: 'その他', keywords: [], fallback: true },
 ];
 
@@ -24,14 +32,21 @@ let openSeries = new Set();
 let query = '';
 
 function load() {
+  let s = null;
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
-      const s = JSON.parse(raw);
-      if (Array.isArray(s.books) && Array.isArray(s.shelves)) return s;
+      const j = JSON.parse(raw);
+      if (Array.isArray(j.books) && Array.isArray(j.shelves)) s = j;
     }
   } catch (e) { /* 読めなければ初期化 */ }
-  return { books: [], shelves: structuredClone(DEFAULT_SHELVES) };
+  return upgrade(s || { books: [], shelves: structuredClone(DEFAULT_SHELVES) });
+}
+// 古い形式のデータに足りない項目を補う
+function upgrade(s) {
+  s.complete = s.complete && typeof s.complete === 'object' ? s.complete : {}; // 作品名キー → true（完結・全巻そろい）
+  s.aliases = s.aliases && typeof s.aliases === 'object' ? s.aliases : {}; // 検索で出た作品名 → 自分の表での作品名
+  return s;
 }
 function save() {
   try {
@@ -283,6 +298,28 @@ async function lookup(isbn) {
   return book;
 }
 
+/* ---------------- 作品名の照合 ---------------- */
+
+// 表記ゆれ（全角半角・空白・記号）を無視して比べるためのキー
+const nameKey = (s) => norm(s).toLowerCase().replace(/[\s・･\-‐―ー〜~!?！？☆★♪✙+＋:：.。、,]/g, '');
+const volKey = (v) => (norm(v) === '' ? '' : String(parseFloat(norm(v))));
+
+// 検索で得た作品名を、すでに表にある作品名（または以前に直した名前）に合わせる
+function resolveSeries(fetched) {
+  const k = nameKey(fetched);
+  if (!k) return { series: fetched, shelf: null };
+  const alias = state.aliases[k];
+  const target = alias ? nameKey(alias) : k;
+  const hit = state.books.find((b) => nameKey(b.series) === target);
+  if (hit) return { series: hit.series, shelf: hit.shelf };
+  return { series: alias || fetched, shelf: null };
+}
+function findSame(series, volume) {
+  const k = nameKey(series), v = volKey(volume);
+  if (!k || v === '') return null;
+  return state.books.find((b) => nameKey(b.series) === k && volKey(b.volume) === v) || null;
+}
+
 /* ---------------- 追加確認ダイアログ ---------------- */
 
 function shelfOptions(selected) {
@@ -305,8 +342,10 @@ async function openConfirm(isbns, statusText) {
     row.innerHTML = `<div class="noimg"></div><div class="muted small">${esc(isbn)} を検索中…</div>`;
     $('#confirm-list').appendChild(row);
     const b = await lookup(isbn);
-    const dup = state.books.some((x) => x.isbn === isbn);
-    const c = { ...b, include: !dup, dup };
+    const r = resolveSeries(b.series);
+    const c = { ...b, origSeries: b.series, series: r.series, shelf: r.shelf || b.shelf };
+    c.dup = state.books.some((x) => x.isbn === isbn) || !!findSame(c.series, c.volume);
+    c.include = !c.dup;
     pendingCandidates.push(c);
     renderCandidate(row, c);
   }
@@ -318,7 +357,7 @@ function renderCandidate(row, c) {
     ${c.cover ? `<img src="${esc(c.cover)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
     <div class="fields">
       <label class="cand-head full"><input type="checkbox" data-k="include" ${c.include ? 'checked' : ''}> 追加する</label>
-      <input data-k="series" value="${esc(c.series)}" placeholder="タイトル" aria-label="タイトル">
+      <input data-k="series" value="${esc(c.series)}" placeholder="タイトル" aria-label="タイトル" list="series-list">
       <input data-k="volume" value="${esc(c.volume)}" placeholder="巻" inputmode="numeric" aria-label="巻">
       <input data-k="author" class="full" value="${esc(c.author)}" placeholder="著者" aria-label="著者">
       <select data-k="shelf" class="full" aria-label="分類">${shelfOptions(c.shelf)}</select>
@@ -341,6 +380,8 @@ $('#dlg-confirm').addEventListener('close', () => {
   for (const c of pendingCandidates) {
     if (!c.include) continue;
     if (!norm(c.series)) c.series = c.title || `ISBN ${c.isbn}`;
+    // 作品名を手で直した場合は覚えておき、次回から自動で合わせる
+    if (c.origSeries && nameKey(c.origSeries) !== nameKey(c.series)) state.aliases[nameKey(c.origSeries)] = norm(c.series);
     state.books.push(makeBook(c));
     added++;
   }
@@ -461,13 +502,13 @@ $('#dlg-live').addEventListener('cancel', stopLive);
 
 let editingId = null;
 
-function openEdit(id) {
+function openEdit(id, preset) {
   editingId = id;
   const f = $('#edit-form');
-  const b = id ? state.books.find((x) => x.id === id) : { shelf: currentTab !== ALL ? currentTab : fallbackShelf().id };
+  const b = id ? state.books.find((x) => x.id === id) : { shelf: currentTab !== ALL ? currentTab : fallbackShelf().id, ...preset };
   $('#edit-title').textContent = id ? '本を編集' : '本を手入力で追加';
   f.series.value = b.series || '';
-  f.volume.value = b.volume || '';
+  f.volume.value = b.volume ?? '';
   f.author.value = b.author || '';
   f.publisher.value = b.publisher || '';
   f.label.value = b.label || '';
@@ -491,6 +532,8 @@ $('#dlg-edit').addEventListener('close', () => {
     const b = state.books.find((x) => x.id === editingId);
     Object.assign(b, makeBook({ ...b, ...data }), { id: b.id, addedAt: b.addedAt, title: b.title || norm(data.series) });
   } else {
+    const same = findSame(data.series, data.volume);
+    if (same && !confirm(`「${same.series} ${same.volume}巻」はすでに登録されています。追加しますか？`)) return;
     state.books.push(makeBook(data));
     toast('追加しました');
   }
@@ -543,7 +586,8 @@ function missingVolumes(nums) {
   return miss;
 }
 
-const seriesKey = (b) => norm(b.series).toLowerCase().replace(/\s+/g, '') + '|' + b.shelf;
+const seriesKey = (b) => nameKey(b.series) + '|' + b.shelf;
+const hasVol = (b) => volKey(b.volume) !== '' && volKey(b.volume) !== 'NaN';
 
 function render() {
   // タブ
@@ -572,6 +616,10 @@ function render() {
   const list = [...groups.values()].sort((a, b) => a.series.localeCompare(b.series, 'ja'));
   const shelfName = (id) => state.shelves.find((s) => s.id === id)?.name || '';
 
+  // 作品名の入力候補
+  const names = [...new Set(state.books.map((b) => b.series))].sort((a, b) => a.localeCompare(b, 'ja'));
+  $('#series-list').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
+
   $('#summary').textContent = books.length ? `${list.length}作品 ・ ${books.length}冊` : '';
 
   if (!books.length) {
@@ -582,20 +630,26 @@ function render() {
   }
 
   const rows = list.map((g) => {
-    g.books.sort((a, b) => (parseFloat(a.volume) || 0) - (parseFloat(b.volume) || 0));
-    const nums = [...new Set(g.books.map((b) => parseInt(b.volume, 10)).filter((n) => n > 0))].sort((a, b) => a - b);
-    const noVol = g.books.filter((b) => !(parseInt(b.volume, 10) > 0)).length;
+    g.books.sort((a, b) => (hasVol(a) ? parseFloat(a.volume) : -1) - (hasVol(b) ? parseFloat(b.volume) : -1));
+    const nums = [...new Set(g.books.filter(hasVol).map((b) => parseFloat(b.volume)).filter(Number.isInteger))].sort((a, b) => a - b);
+    const noVol = g.books.filter((b) => !hasVol(b)).length;
+    const done = !!state.complete[nameKey(g.series)];
     const volText = [nums.length ? compressVolumes(nums) + '巻' : '', noVol ? (nums.length ? `＋巻数なし${noVol}` : '単巻') : ''].filter(Boolean).join(' ');
     const miss = missingVolumes(nums);
     const open = openSeries.has(g.key);
     const sub = [g.author, currentTab === ALL ? shelfName(g.shelf) : ''].filter(Boolean).join(' ・ ');
     let html = `<tr class="series" data-key="${esc(g.key)}">
-      <td><div class="t-title">${esc(g.series)}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}</td>
+      <td><div class="t-title">${esc(g.series)}${done ? ' <span class="badge">完結</span>' : ''}</div>${sub ? `<div class="t-author">${esc(sub)}</div>` : ''}</td>
       <td><div class="t-vols">${esc(volText)}</div>${miss.length ? `<div class="t-missing">抜け: ${esc(compressVolumes(miss))}</div>` : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
-      html += `<tr class="detail"><td colspan="3"><div class="vol-chips">${g.books.map((b) =>
-        `<button class="vol-chip${b.read ? ' read' : ''}" data-id="${esc(b.id)}">${b.volume ? esc(b.volume) + '巻' : '編集'}</button>`).join('')}</div></td></tr>`;
+      html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3"><div class="vol-chips">${g.books.map((b) =>
+        `<button class="vol-chip${b.read ? ' read' : ''}" data-id="${esc(b.id)}">${hasVol(b) ? esc(b.volume) + '巻' : '編集'}</button>`).join('')}</div>
+        <div class="series-ops">
+          <button class="btn small-btn" data-sop="add">＋巻を追加</button>
+          <button class="btn small-btn" data-sop="complete">${done ? '完結を解除' : '完結にする'}</button>
+          <button class="btn small-btn" data-sop="rename">作品名を変更</button>
+        </div></td></tr>`;
     }
     return html;
   }).join('');
@@ -613,12 +667,39 @@ $('#tabs').addEventListener('click', (e) => {
 $('#list').addEventListener('click', (e) => {
   const chip = e.target.closest('.vol-chip');
   if (chip) { openEdit(chip.dataset.id); return; }
+  const op = e.target.closest('[data-sop]');
+  if (op) { seriesOp(op.dataset.sop, op.closest('tr.detail').dataset.key); return; }
   const row = e.target.closest('tr.series');
   if (!row) return;
   const k = row.dataset.key;
   openSeries.has(k) ? openSeries.delete(k) : openSeries.add(k);
   render();
 });
+function seriesOp(op, key) {
+  const books = state.books.filter((b) => seriesKey(b) === key);
+  if (!books.length) return;
+  const name = books[0].series, k = nameKey(name);
+  if (op === 'add') {
+    const vols = books.filter(hasVol).map((b) => parseFloat(b.volume));
+    openEdit(null, { series: name, author: books[0].author, shelf: books[0].shelf, volume: vols.length ? String(Math.max(...vols) + 1) : '' });
+    return;
+  }
+  if (op === 'complete') {
+    if (state.complete[k]) delete state.complete[k]; else state.complete[k] = true;
+  }
+  if (op === 'rename') {
+    const nn = norm(prompt('新しい作品名', name) || '');
+    if (!nn || nn === name) return;
+    books.forEach((b) => { b.series = nn; });
+    if (state.complete[k]) { delete state.complete[k]; state.complete[nameKey(nn)] = true; }
+    state.aliases[k] = nn;
+    for (const [a, v] of Object.entries(state.aliases)) if (nameKey(v) === k) state.aliases[a] = nn;
+    openSeries.delete(key);
+    openSeries.add(nameKey(nn) + '|' + books[0].shelf);
+  }
+  save();
+  render();
+}
 $('#search').addEventListener('input', (e) => { query = e.target.value; render(); });
 
 /* ---------------- 設定（タブ編集・バックアップ） ---------------- */
@@ -719,6 +800,182 @@ $('#import-json').addEventListener('change', async (e) => {
   }
 });
 
+/* ---------------- Excel（.xlsx）読み込み ---------------- */
+
+// 外部ライブラリを使わず、ブラウザ標準機能だけで .xlsx（zip + XML）を読む
+async function unzip(buf) {
+  const dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Excelファイル（.xlsx）ではありません');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const files = {};
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true), extraLen = dv.getUint16(p + 30, true), cmtLen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(buf, p + 46, nameLen));
+    files[name] = { method, csize, local };
+    p += 46 + nameLen + extraLen + cmtLen;
+  }
+  return async (name) => {
+    const f = files[name];
+    if (!f) return null;
+    const start = f.local + 30 + dv.getUint16(f.local + 26, true) + dv.getUint16(f.local + 28, true);
+    const data = new Uint8Array(buf, start, f.csize);
+    if (f.method === 0) return dec.decode(data);
+    if (f.method !== 8) throw new Error('対応していない圧縮形式です');
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return await new Response(stream).text();
+  };
+}
+
+const parseXml = (txt) => new DOMParser().parseFromString(txt, 'application/xml');
+const byTag = (node, tag) => [...node.getElementsByTagNameNS('*', tag)];
+
+// 戻り値: [{ name, rows: [[A, B, C, ...], ...] }]
+async function readXlsx(file) {
+  const get = await unzip(await file.arrayBuffer());
+  const wb = parseXml(await get('xl/workbook.xml') || '');
+  const rels = parseXml(await get('xl/_rels/workbook.xml.rels') || '<r/>');
+  const target = {};
+  for (const r of byTag(rels, 'Relationship')) target[r.getAttribute('Id')] = r.getAttribute('Target');
+  // 共有文字列（ふりがな rPh は除く）
+  const strings = [];
+  const sst = await get('xl/sharedStrings.xml');
+  if (sst) {
+    for (const si of byTag(parseXml(sst), 'si')) {
+      strings.push(byTag(si, 't').filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join(''));
+    }
+  }
+  const sheets = [];
+  for (const sh of byTag(wb, 'sheet')) {
+    const rid = sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || sh.getAttribute('r:id');
+    let path = target[rid] || '';
+    path = path.startsWith('/') ? path.slice(1) : 'xl/' + path.replace(/^\.\//, '');
+    const xml = await get(path);
+    if (!xml) continue;
+    const rows = [];
+    for (const row of byTag(parseXml(xml), 'row')) {
+      const cells = [];
+      for (const c of byTag(row, 'c')) {
+        const col = (c.getAttribute('r') || '').replace(/\d+/g, '').split('').reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const t = c.getAttribute('t');
+        const v = byTag(c, 'v')[0]?.textContent;
+        let val = null;
+        if (t === 's') val = strings[+v] ?? '';
+        else if (t === 'b') val = v === '1';
+        else if (t === 'inlineStr') val = byTag(c, 't').map((x) => x.textContent).join('');
+        else if (t === 'str' || t === 'e') val = v ?? '';
+        else if (v != null && v !== '') val = Number(v);
+        if (col >= 0) cells[col] = val;
+      }
+      rows.push(cells);
+    }
+    sheets.push({ name: sh.getAttribute('name'), rows });
+  }
+  return sheets;
+}
+
+// 「1～19」「0～66 80 88～107 111、112」「2  6~23」などを巻番号の配列にする
+function parseVolumeSpec(spec) {
+  const out = [];
+  const txt = norm(spec).replace(/[〜～~―ー−–-]/g, '~').replace(/巻/g, '');
+  for (const tok of txt.split(/[\s,、，・/]+/).filter(Boolean)) {
+    let m;
+    if ((m = tok.match(/^(\d+)~(\d+)$/))) {
+      const a = +m[1], b = +m[2];
+      if (b >= a && b - a < 500) for (let i = a; i <= b; i++) out.push(i);
+    } else if ((m = tok.match(/^(\d+)(?:\.0+)?$/))) {
+      out.push(+m[1]);
+    } else {
+      return null; // 解釈できない書き方
+    }
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+// シート名からタブを探す（なければ作る）
+function shelfForSheet(sheetName) {
+  const n = nameKey(sheetName);
+  let sh = state.shelves.find((s) => nameKey(s.name) === n);
+  if (sh) return sh;
+  if (n === nameKey('その他')) return fallbackShelf();
+  const preset = SHELF_PRESETS.find((p) => p.names.some((x) => nameKey(x) === n));
+  sh = { id: preset && !state.shelves.some((s) => s.id === preset.id) ? preset.id : uid(), name: norm(sheetName), keywords: preset ? [...preset.keywords] : [norm(sheetName)] };
+  const idx = state.shelves.findIndex((s) => s.fallback);
+  idx >= 0 ? state.shelves.splice(idx, 0, sh) : state.shelves.push(sh);
+  return sh;
+}
+
+// 列: A=チェック（完結） B=タイトル C,D=所持巻 F=冊数
+function importSheets(sheets) {
+  const result = { series: 0, books: 0, skipped: 0, notes: [] };
+  const wasEmpty = state.books.length === 0;
+  const usedShelves = new Set();
+  for (const { name, rows } of sheets) {
+    const meaningful = rows.filter((r) => r && norm(r[1]));
+    if (!meaningful.length) continue;
+    const shelf = shelfForSheet(name);
+    usedShelves.add(shelf.id);
+    for (const r of meaningful) {
+      const title = norm(r[1]);
+      const spec = [r[2], r[3], r[4]].filter((x) => x != null && x !== '' && typeof x !== 'boolean').join(' ');
+      const count = typeof r[5] === 'number' ? r[5] : null;
+      let vols = parseVolumeSpec(spec);
+      if (vols === null) {
+        result.notes.push(`${name}「${title}」: 巻数「${spec}」を読み取れませんでした`);
+        vols = [];
+      }
+      if (r[0] === true) state.complete[nameKey(title)] = true;
+      const add = (volume) => {
+        if (volume !== '' && findSame(title, volume)) { result.skipped++; return; }
+        state.books.push(makeBook({ series: title, title, volume: String(volume), shelf: shelf.id }));
+        result.books++;
+      };
+      if (vols.length) vols.forEach(add);
+      else if (!state.books.some((b) => nameKey(b.series) === nameKey(title))) add(''); // 巻数の書かれていない単巻
+      else result.skipped++;
+      result.series++;
+      if (count != null && vols.length && count !== vols.length) {
+        result.notes.push(`${name}「${title}」: 所持巻「${spec}」は${vols.length}冊分ですが、冊数欄は${count}`);
+      }
+    }
+  }
+  // 初回の取り込みでは、Excel に無い空のタブ（初期設定のもの）を片付ける
+  if (wasEmpty) {
+    state.shelves = state.shelves.filter((s) => s.fallback || usedShelves.has(s.id) || state.books.some((b) => b.shelf === s.id));
+  }
+  return result;
+}
+
+$('#import-xlsx').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const sheets = await readXlsx(f);
+    const before = JSON.stringify(state);
+    const r = importSheets(sheets);
+    if (!r.books && !r.skipped) { state = JSON.parse(before); alert('読み込める行が見つかりませんでした。\nB列にタイトル、C列に巻数（例: 1～19）の形式に対応しています。'); return; }
+    save();
+    renderShelfEditor();
+    render();
+    let msg = `${r.series}作品・${r.books}冊を読み込みました。`;
+    if (r.skipped) msg += `\n（登録済みの${r.skipped}冊は追加していません）`;
+    if (r.notes.length) msg += `\n\n確認してほしい点（${r.notes.length}件）:\n` + r.notes.slice(0, 15).join('\n') + (r.notes.length > 15 ? '\n…' : '');
+    alert(msg);
+  } catch (err) {
+    alert('Excelの読み込みに失敗しました: ' + err.message);
+  }
+});
+
 /* ---------------- 起動 ---------------- */
 
 render();
@@ -729,4 +986,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 navigator.storage?.persist?.().catch(() => {});
 
 // テスト用に一部の関数を公開
-window.__hondana = { splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };
+window.__hondana = { readXlsx, parseVolumeSpec, importSheets, splitVolume, classify, isIsbn13, normalizeIsbn, scanImageFile, compressVolumes, cleanAuthor };

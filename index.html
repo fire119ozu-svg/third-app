@@ -57,7 +57,7 @@
 <dialog id="dlg-edit" class="sheet">
   <form method="dialog" id="edit-form">
     <h2 id="edit-title">本を編集</h2>
-    <label>タイトル（シリーズ名）<input name="series" required></label>
+    <label>タイトル（作品名）<input name="series" required list="series-list"></label>
     <label>巻数<input name="volume" inputmode="numeric" placeholder="例: 12"></label>
     <label>著者<input name="author"></label>
     <label>出版社<input name="publisher"></label>
@@ -98,7 +98,9 @@
     <div id="shelf-editor"></div>
     <button id="shelf-add" type="button" class="btn">＋ タブを追加</button>
     <h3>データ</h3>
+    <p class="muted small">Excel はシート名がタブ、B列がタイトル、C列が所持巻（例: 1～19 / 1～26 50~56）、A列のチェックが「完結」として読み込まれます。登録済みの巻は追加されません。</p>
     <div class="row-btns">
+      <label class="btn">Excelから読み込み<input id="import-xlsx" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
       <button id="export-json" type="button" class="btn">バックアップ保存</button>
       <label class="btn">バックアップ読込<input id="import-json" type="file" accept="application/json,.json" hidden></label>
       <button id="export-csv" type="button" class="btn">CSV書き出し</button>
@@ -108,6 +110,8 @@
     </div>
   </form>
 </dialog>
+
+<datalist id="series-list"></datalist>
 
 <div id="toast" class="toast" hidden></div>
 
