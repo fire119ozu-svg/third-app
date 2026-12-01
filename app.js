@@ -989,8 +989,12 @@ function render() {
   const counts = {};
   for (const b of state.books) counts[b.shelf] = (counts[b.shelf] || 0) + 1;
   // 本が入っているタブだけ表示（空のタブは設定画面にだけ出る）
+  // 並び順は冊数の多い順（同数なら設定画面の順）。「その他」は常に最後
+  const order = new Map(state.shelves.map((s, i) => [s.id, i]));
   const tabs = [{ id: ALL, name: 'すべて', n: state.books.length },
-    ...state.shelves.filter((s) => counts[s.id] || s.id === currentTab).map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0 }))];
+    ...state.shelves.filter((s) => counts[s.id] || s.id === currentTab)
+      .map((s) => ({ id: s.id, name: s.name, n: counts[s.id] || 0, fallback: !!s.fallback }))
+      .sort((a, b) => (a.fallback - b.fallback) || (b.n - a.n) || (order.get(a.id) - order.get(b.id)))];
   if (currentTab !== ALL && !state.shelves.some((s) => s.id === currentTab)) currentTab = ALL;
   $('#tabs').innerHTML = tabs.map((t) =>
     `<button class="tab${t.id === currentTab ? ' active' : ''}" role="tab" data-tab="${esc(t.id)}">${esc(t.name)}<span class="n">${t.n}</span></button>`).join('');
