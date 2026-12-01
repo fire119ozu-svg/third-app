@@ -65,6 +65,7 @@ function load() {
 function upgrade(s) {
   s.complete = s.complete && typeof s.complete === 'object' ? s.complete : {}; // 作品名キー → true（完結・全巻そろい）
   s.aliases = s.aliases && typeof s.aliases === 'object' ? s.aliases : {}; // 検索で出た作品名 → 自分の表での作品名
+  s.meta = s.meta && typeof s.meta === 'object' ? s.meta : {}; // 作品名キー → 表紙・あらすじ
   s.latest = s.latest && typeof s.latest === 'object' ? s.latest : {}; // 作品名キー → { volume, checkedAt, source } 既刊の最新巻
   return s;
 }
@@ -394,7 +395,7 @@ async function searchByTitle(q) {
   const push = (r) => {
     const { series, volume } = splitVolume(r.title, r.volumeHint);
     const isbn = normalizeIsbn(r.isbn || '') || '';
-    const item = { title: norm(r.title), series, volume, author: cleanAuthor(r.author), publisher: norm(r.publisher), label: norm(r.label), isbn };
+    const item = { title: norm(r.title), series, volume, author: cleanAuthor(r.author), publisher: norm(r.publisher), label: norm(r.label), isbn, cover: r.cover || '' };
     const dup = out.find((x) => (isbn && x.isbn === isbn) || (nameKey(x.series) === nameKey(series) && x.volume === volume && nameKey(x.publisher) === nameKey(item.publisher)));
     if (dup) { for (const k of Object.keys(item)) if (!dup[k] && item[k]) dup[k] = item[k]; } else out.push(item);
   };
@@ -412,7 +413,8 @@ async function searchByTitle(q) {
         const v = it.volumeInfo || {};
         const ids = v.industryIdentifiers || [];
         const isbn = (ids.find((x) => x.type === 'ISBN_13') || ids.find((x) => x.type === 'ISBN_10'))?.identifier || '';
-        push({ title: [v.title, v.subtitle].filter(Boolean).join(' '), volumeHint: '', author: (v.authors || []).join('、'), publisher: v.publisher || '', label: '', isbn });
+        push({ title: [v.title, v.subtitle].filter(Boolean).join(' '), volumeHint: '', author: (v.authors || []).join('、'), publisher: v.publisher || '', label: '', isbn,
+          cover: (v.imageLinks?.thumbnail || '').replace(/^http:/, 'https:') });
       }
     }),
   ];
@@ -1122,7 +1124,7 @@ function render() {
           : `<div class="t-latest ok">既刊${latest.volume}巻まで所持</div>`) : ''}</td>
       <td class="t-count">${g.books.length}冊</td></tr>`;
     if (open) {
-      html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3"><div class="vol-chips">${g.books.map((b) =>
+      html += `<tr class="detail" data-key="${esc(g.key)}"><td colspan="3">${seriesHeadHtml(g)}<div class="vol-chips">${g.books.map((b) =>
         `<button class="vol-chip${b.read ? ' read' : ''}" data-id="${esc(b.id)}">${hasVol(b) ? esc(b.volume) + '巻' : '編集'}</button>`).join('')}</div>
         <div class="series-ops">
           <button class="btn small-btn" data-sop="add">＋巻を追加</button>
@@ -1159,6 +1161,15 @@ $('#tabs').addEventListener('click', (e) => {
 $('#list').addEventListener('click', (e) => {
   const chip = e.target.closest('.vol-chip');
   if (chip) { openEdit(chip.dataset.id); return; }
+  const act = e.target.closest('[data-act]');
+  if (act?.dataset.act === 'syn-more') { const box = act.closest('.synopsis'); box.classList.toggle('open'); act.textContent = box.classList.contains('open') ? '閉じる' : '続きを表示'; return; }
+  if (act?.dataset.act === 'meta-retry') {
+    const key = act.closest('tr.detail').dataset.key;
+    const books = state.books.filter((b) => seriesKey(b) === key);
+    if (books.length) { delete state.meta[nameKey(books[0].series)]; loadSeriesMeta({ series: books[0].series, books }, true); render(); }
+    return;
+  }
+  if (e.target.closest('a')) return;
   const op = e.target.closest('[data-sop]');
   if (op) { seriesOp(op.dataset.sop, op.closest('tr.detail').dataset.key); return; }
   const row = e.target.closest('tr.series');
@@ -1215,6 +1226,133 @@ function seriesOp(op, key) {
   save();
   render();
 }
+/* ---------------- 作品の表紙（1巻）と Wikipedia のあらすじ ---------------- */
+// state.meta[作品名キー] = { covers: [画像URL...], wiki: { title, text, url } | null, fetchedAt }
+
+const metaLoading = new Set();
+
+function seriesHeadHtml(g) {
+  const k = nameKey(g.series);
+  const m = state.meta[k];
+  if (!m) {
+    loadSeriesMeta(g);
+    return '<div class="series-head"><div class="cover noimg"></div><p class="muted small">表紙とあらすじを読み込み中…</p></div>';
+  }
+  const covers = m.covers || [];
+  const img = covers.length
+    ? `<img class="cover" src="${esc(covers[0])}" data-alts="${esc(covers.slice(1).join('\n'))}" alt="${esc(g.series)} 1巻の表紙" loading="lazy" referrerpolicy="no-referrer">`
+    : '<div class="cover noimg"><span>表紙なし</span></div>';
+  const w = m.wiki;
+  const syn = w
+    ? `<div class="synopsis"><p class="syn-text">${esc(w.text)}</p>
+        <p class="syn-src"><button type="button" class="linkish" data-act="syn-more">続きを表示</button>
+        ・ 出典: <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia「${esc(w.title)}」</a></p></div>`
+    : '<div class="synopsis"><p class="muted small">Wikipedia にあらすじが見つかりませんでした。</p></div>';
+  return `<div class="series-head">${img}${syn}</div>
+    <p class="meta-retry"><button type="button" class="linkish" data-act="meta-retry">表紙・あらすじを取り直す</button></p>`;
+}
+
+async function loadSeriesMeta(g, force = false) {
+  const k = nameKey(g.series);
+  if (metaLoading.has(k) || (!force && state.meta[k])) return;
+  metaLoading.add(k);
+  try {
+    const [covers, wiki] = await Promise.all([
+      findCovers(g).catch(() => []),
+      fetchWikiSynopsis(g.series, g.books[0]?.kind).catch(() => null),
+    ]);
+    state.meta[k] = { covers, wiki, fetchedAt: new Date().toISOString() };
+    save();
+  } finally {
+    metaLoading.delete(k);
+    render();
+  }
+}
+
+// 1巻（無ければいちばん若い巻）の表紙画像の候補
+async function findCovers(g) {
+  const vols = g.books.filter(hasVol).sort((a, b) => parseFloat(a.volume) - parseFloat(b.volume));
+  const first = g.books.find((b) => volKey(b.volume) === '1') || vols[0] || g.books[0];
+  const urls = [];
+  const addIsbn = (isbn) => {
+    if (!isbn) return;
+    urls.push(`https://ndlsearch.ndl.go.jp/thumbnail/${isbn}.jpg`, `https://cover.openbd.jp/${isbn}.jpg`);
+  };
+  if (first?.cover) urls.push(first.cover);
+  addIsbn(first?.isbn);
+  if (!first?.isbn || volKey(first.volume) !== '1') {
+    // 1巻の ISBN をタイトル検索で探す
+    const hits = await searchByTitle(g.series).catch(() => []);
+    const one = hits.find((h) => nameKey(h.series) === nameKey(g.series) && h.volume === '1');
+    if (one) {
+      if (one.cover) urls.unshift(one.cover);
+      addIsbn(one.isbn);
+    }
+  }
+  return [...new Set(urls)];
+}
+
+// Wikipedia（日本語版）で作品の記事を探し、「あらすじ」の最初の段落を取る
+async function fetchWikiSynopsis(series, kind) {
+  const api = 'https://ja.wikipedia.org/w/api.php?format=json&origin=*&';
+  const word = kind === 'novel' ? 'ライトノベル' : '漫画';
+  const sr = await fetchJson(api + `action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(`${series} ${word}`)}`);
+  const results = sr?.query?.search || [];
+  if (!results.length) return null;
+  const key = nameKey(series);
+  const base = (t) => nameKey(t.replace(/\s*\(.*\)\s*$/, ''));
+  // 「(アニメ)」「(映画)」などの派生記事より、原作（括弧なし・「(漫画)」）の記事を優先
+  const paren = (t) => (t.match(/\(([^)]*)\)\s*$/) || [])[1] || '';
+  const rank = (r) => {
+    const p = paren(r.title);
+    const nameScore = base(r.title) === key ? 0 : (base(r.title).startsWith(key) || key.startsWith(base(r.title))) ? 1 : base(r.title).includes(key) ? 2 : 9;
+    const parenScore = !p ? 0 : /漫画|マンガ|ライトノベル|小説/.test(p) ? 0 : /アニメ|映画|ゲーム|ドラマ|舞台|実写|音楽|曲|アルバム|キャラクター|登場人物/.test(p) ? 2 : 1;
+    return nameScore * 10 + parenScore;
+  };
+  const best = [...results].sort((a, b) => rank(a) - rank(b))[0];
+  const pick = best && rank(best) < 90 ? best : null;
+  if (!pick) return null;
+  const title = pick.title;
+  const url = `https://ja.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`;
+
+  const secs = await fetchJson(api + `action=parse&prop=sections&redirects=1&page=${encodeURIComponent(title)}`);
+  const sections = secs?.parse?.sections || [];
+  const sec = sections.find((x) => /^(あらすじ|ストーリー|物語)/.test(x.line)) || sections.find((x) => /あらすじ|ストーリー/.test(x.line));
+  let text = '';
+  if (sec) {
+    const html = await fetchJson(api + `action=parse&prop=text&redirects=1&page=${encodeURIComponent(title)}&section=${sec.index}`);
+    text = htmlToParagraphs(html?.parse?.text?.['*'] || '');
+  }
+  if (!text) {
+    // あらすじの節が無ければ記事の冒頭
+    const ex = await fetchJson(api + `action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(title)}`);
+    const pg = Object.values(ex?.query?.pages || {})[0];
+    text = norm(pg?.extract || '').split(/\n+/).filter(Boolean).slice(0, 2).join('\n');
+  }
+  return text ? { title, text: text.slice(0, 1200), url } : null;
+}
+function htmlToParagraphs(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('sup, .mw-editsection, table, style, .hatnote, .dablink, figure, .thumb, .noprint').forEach((e) => e.remove());
+  const ps = [...doc.querySelectorAll('p')].map((p) => p.textContent.replace(/\[\d+\]|\[注\s*\d+\]/g, '').trim()).filter((t) => t.length > 1);
+  const out = [];
+  for (const t of ps) { out.push(t); if (out.join('').length > 250 || out.length >= 3) break; }
+  return out.join('\n');
+}
+
+// 表紙が読めなければ次の候補へ（img の error はバブリングしないので capture で拾う）
+$('#list').addEventListener('error', (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.classList.contains('cover')) return;
+  const alts = (img.dataset.alts || '').split('\n').filter(Boolean);
+  if (alts.length) { img.dataset.alts = alts.slice(1).join('\n'); img.src = alts[0]; } else img.replaceWith(Object.assign(document.createElement('div'), { className: 'cover noimg', innerHTML: '<span>表紙なし</span>' }));
+}, true);
+// 国会図書館のサムネイルは画像が無いとき 1px の画像を返すことがあるので、小さすぎる画像も次の候補へ
+$('#list').addEventListener('load', (e) => {
+  const img = e.target;
+  if (img instanceof HTMLImageElement && img.classList.contains('cover') && img.naturalWidth < 20) img.dispatchEvent(new Event('error'));
+}, true);
+
 /* ---------------- 既刊（最新巻）の確認 ---------------- */
 
 const SOURCE_NAMES = { ndl: '国立国会図書館', google: 'Google Books', ai: 'AI調べ', manual: '手入力' };
